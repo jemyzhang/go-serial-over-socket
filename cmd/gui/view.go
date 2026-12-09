@@ -345,7 +345,16 @@ func (a *nativeApp) render() {
 	})
 
 	ui.Row().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(colorTermBg)).Children(func() {
-		ui.Column().Style(s.Grow(1), s.Height(s.Fill)).Children(func() {
+		// MinWidth(0) is the CSS min-width: 0 fix, and it is
+		// load-bearing here: the horizontal Split sizes its
+		// panes with a fixed Width + NoShrink from the room at
+		// the last layout, so the column's min-content width is
+		// the stale split width (full window while the local
+		// terminal was alone). Without this the Row cannot
+		// shrink the column below that when the settings panel
+		// opens, and the panel is laid out off the right edge
+		// of the window instead of beside the terminals.
+		ui.Column().Style(s.Grow(1), s.Shrink(1), s.MinWidth(0), s.Height(s.Fill)).Children(func() {
 			a.toolbarView()
 			a.terminalView()
 		})
