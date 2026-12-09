@@ -64,10 +64,10 @@ func disconnectTester(t *testing.T) (*nativeApp, *loopbackServer, *ui.Tester, fu
 		},
 		settings:   defaultSettings(),
 		drafts:     map[string]*portDraft{},
-		cmdHistIdx: -1,
 		histNavIdx: -1,
 	}
-	tt := ui.NewTester(func(c *ui.Context) { app.render(c) }, 1200, 750)
+	app.ensureSignals()
+	tt := ui.NewTester(func() { app.render() }, 1200, 750)
 	tt.Frame()
 	cleanup := func() {
 		client.Close()
@@ -115,6 +115,7 @@ func TestUnplugRetainsWindow(t *testing.T) {
 	if !tt.HasText("已断开 · 硬件已拔出，历史保留") {
 		t.Errorf("no disconnected banner; texts = %v", tt.Texts())
 	}
+	assertNoUntracked(t, tt)
 }
 
 func TestUnplugBlocksSend(t *testing.T) {
@@ -137,6 +138,8 @@ func TestUnplugBlocksSend(t *testing.T) {
 	if !strings.Contains(app.status, "已断开") {
 		t.Errorf("status after blocked send = %q, want a 已断开 note", app.status)
 	}
+	// No Untracked assertion: this test drives handlers
+	// directly and never renders through the tester.
 }
 
 func TestGonePortConnectIsBlocked(t *testing.T) {
@@ -144,7 +147,7 @@ func TestGonePortConnectIsBlocked(t *testing.T) {
 	defer cleanup()
 	unplug0(app)
 	// The pill power button is disabled for a gone port…
-	if _, _, _, disabled := pillConnectButton(darkPalette, app.ports["ttyUSB0"]); !disabled {
+	if _, _, _, disabled := pillConnectButton(app.ports["ttyUSB0"]); !disabled {
 		t.Error("pill connect button enabled for a gone port")
 	}
 	// …and the panel's connect path refuses without sending.
@@ -155,6 +158,8 @@ func TestGonePortConnectIsBlocked(t *testing.T) {
 	if !strings.Contains(app.status, "已断开") {
 		t.Errorf("status after blocked connect = %q, want a 已断开 note", app.status)
 	}
+	// No Untracked assertion: this test drives handlers
+	// directly and never renders through the tester.
 }
 
 func TestCloseRetainedPort(t *testing.T) {
@@ -186,6 +191,8 @@ func TestCloseRetainedPort(t *testing.T) {
 	if _, ok := app.terms["ttyUSB0"]; ok {
 		t.Error("closed window came back on the next broadcast")
 	}
+	// No Untracked assertion: this test drives handlers
+	// directly and never renders through the tester.
 }
 
 func TestCloseRetainedPillButton(t *testing.T) {
@@ -208,6 +215,7 @@ func TestCloseRetainedPillButton(t *testing.T) {
 	if app.selected != "ttyUSB1" {
 		t.Errorf("selected = %q, want ttyUSB1 after pill × close", app.selected)
 	}
+	assertNoUntracked(t, tt)
 }
 
 func TestReplugTerminalKeysStillSend(t *testing.T) {
@@ -227,6 +235,8 @@ func TestReplugTerminalKeysStillSend(t *testing.T) {
 	// terminal forever. (A focus report does the same: the
 	// plugin pushes one on focus change.)
 	sess0.term.Send([]byte("X"))
+	// Wall-clock wait for the plugin's input queue to die, not
+	// the Tester's virtual clock, so it stays a real sleep.
 	time.Sleep(500 * time.Millisecond)
 	// The hardware comes back, same session.
 	app.onPorts(map[string]PortInfo{
@@ -251,6 +261,8 @@ func TestReplugTerminalKeysStillSend(t *testing.T) {
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
+	// No Untracked assertion: this test drives handlers and the
+	// plugin directly and never renders through the tester.
 }
 
 func TestReplugRestoresWindow(t *testing.T) {
@@ -288,4 +300,6 @@ func TestReplugRestoresWindow(t *testing.T) {
 	if got := loopbackWrites(srv); len(got) == 0 {
 		t.Error("no bytes reached the server after re-plug")
 	}
+	// No Untracked assertion: this test drives handlers
+	// directly and never renders through the tester.
 }

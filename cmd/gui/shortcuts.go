@@ -4,6 +4,7 @@ import (
 	"bytes"
 
 	"github.com/egoist/mygo/plugins/terminal"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -38,21 +39,22 @@ func (a *nativeApp) toggleLocalTerminal() {
 // change reports to the server through the existing resize path
 // (the plugin tells portConn on every paint-driven change, as a
 // split open/close does). Which pane is zoomed is the focused
-// one (a.findPane; nothing focused yet means the serial pane).
+// one (a.findPaneSig; nothing focused yet means the serial pane).
 // UI thread only.
 func (a *nativeApp) toggleZoom() {
+	sel := peekSig(a.selectedSig)
 	a.mu.Lock()
 	hasLocal := a.localTerm != nil
-	_, hasSerial := a.terms[a.selected]
-	hasSerial = hasSerial && a.selected != ""
-	pane := a.findPane
+	_, hasSerial := a.terms[sel]
+	hasSerial = hasSerial && sel != ""
+	pane := peekSig(a.findPaneSig)
 	a.mu.Unlock()
 	if !hasLocal || !hasSerial {
 		return
 	}
-	if a.paneZoomed {
-		a.paneZoomed = false
-		if a.zoomedPane == findPaneLocal {
+	if peekSig(a.paneZoomedSig) {
+		setSig(a.paneZoomedSig, false)
+		if peekSig(a.zoomedPaneSig) == findPaneLocal {
 			a.localFocusPending = true
 		} else {
 			a.termFocusPending = true
@@ -63,8 +65,8 @@ func (a *nativeApp) toggleZoom() {
 	if pane != findPaneLocal {
 		pane = findPaneSerial
 	}
-	a.zoomedPane = pane
-	a.paneZoomed = true
+	setSig(a.zoomedPaneSig, pane)
+	setSig(a.paneZoomedSig, true)
 	if pane == findPaneLocal {
 		a.localFocusPending = true
 	} else {
@@ -85,13 +87,14 @@ func (a *nativeApp) toggleZoom() {
 // when the target is the hidden pane: focus cannot land on
 // a pane that is not rendered. UI thread only.
 func (a *nativeApp) focusPane(pane int) {
+	sel := peekSig(a.selectedSig)
 	a.mu.Lock()
 	hasLocal := a.localTerm != nil
-	_, hasSerial := a.terms[a.selected]
-	hasSerial = hasSerial && a.selected != ""
-	cur := a.findPane
-	zoomed := a.paneZoomed
-	zoomedPane := a.zoomedPane
+	_, hasSerial := a.terms[sel]
+	hasSerial = hasSerial && sel != ""
+	cur := peekSig(a.findPaneSig)
+	zoomed := peekSig(a.paneZoomedSig)
+	zoomedPane := peekSig(a.zoomedPaneSig)
 	a.mu.Unlock()
 	if pane == findPaneLocal {
 		if !hasLocal {
@@ -103,7 +106,7 @@ func (a *nativeApp) focusPane(pane int) {
 		}
 	}
 	if zoomed && zoomedPane != pane {
-		a.paneZoomed = false
+		setSig(a.paneZoomedSig, false)
 	} else if cur == pane {
 		return
 	}
@@ -148,7 +151,7 @@ func termAltScreen(term *terminal.Terminal) bool {
 // stays scrolled up after the clear until new output or a wheel
 // scroll brings it back. UI thread only.
 func (a *nativeApp) clearFocusedPane() {
-	term := a.findTerm(a.findPane)
+	term := a.findTerm(peekSig(a.findPaneSig))
 	if term == nil || termAltScreen(term) {
 		return
 	}
@@ -181,60 +184,58 @@ var helpRows = []helpRow{
 // openHelp opens the shortcut help overlay (Ctrl+Shift+?).
 // UI thread only.
 func (a *nativeApp) openHelp() {
-	if a.helpOpen {
+	if peekSig(a.helpOpenSig) {
 		return
 	}
-	a.helpOpen = true
-	a.helpFocusPending = true
+	setSig(a.helpOpenSig, true)
 	a.invalidate()
 }
 
 // closeHelp closes the shortcut help overlay. UI thread only.
 func (a *nativeApp) closeHelp() {
-	if !a.helpOpen {
+	if !peekSig(a.helpOpenSig) {
 		return
 	}
-	a.helpOpen = false
+	setSig(a.helpOpenSig, false)
 	a.invalidate()
 }
 
 // helpOverlay renders the shortcut help as a centered card over
 // a dimmed window (ui.Overlay): not a full-screen page, not a
 // dock panel. The backdrop takes the focus when the overlay
-// opens and swallows every key (HandleInput): any key closes the
-// overlay and never reaches the terminal or the command bar —
-// the opening chord itself cannot close it again, because it was
-// already consumed by the frame Shortcut before the overlay was
-// built. Clicks do not close it: the backdrop is only a focus
-// and key sink (it is Focusable, so a click on it keeps the
-// focus here instead of dropping it to the terminal behind).
-// The focus returns to the element that had it when the overlay
-// goes away (the overlay's own restore).
-func (a *nativeApp) helpOverlay(c *ui.Context, p palette) {
-	ui.Overlay(c, func() {
-		back := ui.Box(c.Key("help-backdrop")).Absolute().Left(0).Top(0).Right(0).Bottom(0).Center().Focusable().Background(ui.RGBA(0, 0, 0, 0.4))
-		if a.helpFocusPending {
-			a.helpFocusPending = false
-			back.Focus()
-		}
-		back.HandleInput(func(ev ui.InputEvent) bool {
-			if ev.Kind == ui.InputKeyDown {
+// opens (AutoFocus, as it mounts under the Show on helpOpenSig —
+// the old helpFocusPending flag is gone) and swallows every key
+// (OnKey, returning true): any key closes the overlay and never
+// reaches the terminal or the command bar — the opening chord
+// itself cannot close it again, because it was already consumed
+// by the frame Shortcut before the overlay was built. Clicks do
+// not close it: the backdrop is only a focus and key sink (it is
+// Focusable, so a click on it keeps the focus here instead of
+// dropping it to the terminal behind). The focus returns to the
+// element that had it when the overlay goes away (the overlay's
+// own restore).
+func (a *nativeApp) helpOverlay() {
+	ui.Show(a.helpOpenSig, func() {
+		ui.Overlay(func() {
+			back := ui.Box().Key("help-backdrop").Style(s.Position(s.Absolute), s.Left(0), s.Top(0), s.Right(0), s.Bottom(0), s.Align(s.Center), s.Justify(s.Center), s.Background(s.RGBA(0, 0, 0, 0.4))).Focusable().AutoFocus()
+			back.OnKey(func(ev ui.KeyEvent) bool {
 				a.closeHelp()
 				return true
-			}
-			return false
-		})
-		back.Children(func() {
-			ui.Column(c.Key("help-card")).Padding(20, 24).Gap(10).Radius(12).Background(p.hex(p.elevated)).Shadow(0, 10, 30, 0, ui.RGBA(0, 0, 0, 0.3)).Children(func() {
-				ui.Text(c, "快捷键").FontSize(16).Bold()
-				for _, row := range helpRows {
-					r := row
-					ui.Row(c).Gap(16).Children(func() {
-						ui.Text(c, r.keys).FontSize(13).Bold().Width(150)
-						ui.Text(c, r.desc).FontSize(13).TextColor(p.hex(p.muted))
-					})
-				}
-				ui.Text(c, "按任意键关闭").FontSize(12).TextColor(p.hex(p.muted))
+			})
+			back.Children(func() {
+				ui.Column().Key("help-card").Style(s.Padding(20, 24), s.Gap(10), s.Radius(12), s.Background(s.LightDark(s.Hex("#fcfcfdf7"), s.Hex("#26262af7"))), s.Shadow(s.BoxShadow{X: 0, Y: 10, Blur: 30, Spread: 0, Color: s.RGBA(0, 0, 0, 0.3)})).Children(func() {
+					ui.Text("快捷键").Style(s.FontSize(16), s.FontWeight(s.Bold))
+					// helpRows is a fixed package-level list, not
+					// state: a plain loop is fine here.
+					for _, row := range helpRows {
+						r := row
+						ui.Row().Style(s.Gap(16)).Children(func() {
+							ui.Text(r.keys).Style(s.FontSize(13), s.FontWeight(s.Bold), s.Width(150))
+							ui.Text(r.desc).Style(s.FontSize(13), s.TextColor(s.Palette.TextMuted))
+						})
+					}
+					ui.Text("按任意键关闭").Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
+				})
 			})
 		})
 	})

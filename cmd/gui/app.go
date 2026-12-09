@@ -5,8 +5,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"maps"
 	"os"
 	"path/filepath"
+	"runtime/debug"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -98,8 +101,11 @@ type termSession struct {
 // portDraft holds one port card's editable fields. The WebUI cards
 // read their selects straight from the DOM; here the drafts live in
 // the app and are initialized from the port's reported config.
+// portDraft is a port row's editable config/alias. Its fields are
+// signals: the panel's TextInput/Select bind to them directly
+// (mygo 1.0), and saveCardAlias/saveCardConfig read them via Peek.
 type portDraft struct {
-	alias, baud, databits, stopbit, parity string
+	alias, baud, databits, stopbit, parity *ui.Signal[string]
 }
 
 func draftFromInfo(info PortInfo) *portDraft {
@@ -120,11 +126,11 @@ func draftFromInfo(info PortInfo) *portDraft {
 		parity = "N"
 	}
 	return &portDraft{
-		alias:    info.Alias,
-		baud:     strconv.Itoa(baud),
-		databits: strconv.Itoa(databits),
-		stopbit:  strconv.FormatFloat(stopbit, 'f', -1, 64),
-		parity:   parity,
+		alias:    ui.NewSignal(info.Alias),
+		baud:     ui.NewSignal(strconv.Itoa(baud)),
+		databits: ui.NewSignal(strconv.Itoa(databits)),
+		stopbit:  ui.NewSignal(strconv.FormatFloat(stopbit, 'f', -1, 64)),
+		parity:   ui.NewSignal(parity),
 	}
 }
 
@@ -150,41 +156,71 @@ type nativeApp struct {
 
 	status string
 
-	// Terminal view.
-	// termFocusPending asks the next terminal render to give
-	// the terminal the keyboard focus (set by a pill-body
-	// click, by closing a find bar, and by Enter in the
-	// command bar; consumed by the terminal section). UI
-	// thread only: both endpoints run inside render, except
-	// the command bar's Enter, which sets it from OnTextKey
-	// — still on the main thread, between frames.
-	termFocusPending bool
+	// Terminal view. termFocusPending / localFocusPending ask
+	// the next pane build to give the terminal the keyboard
+	// focus (set by a pill-body click, by closing a find bar,
+	// and by Enter in the command bar; the pane views apply
+	// AutoFocus on request — the 0.7.4 design, restored after
+	// the 1.0 focus Watches proved to focus the stale element
+	// before the Dynamic rebuild). The flag clears in the
+	// pane's Focused Watch when the focus actually lands, not
+	// at build time: the Dynamic rebuilds more than once per
+	// frame, and a build whose element the next rebuild
+	// discards must not swallow the request. A missing pane
+	// drops nothing: the request lingers until its pane is
+	// built again and gains the focus. UI thread only: both
+	// endpoints run on the main thread.
+	termFocusPending  bool
+	localFocusPending bool
+	// termHadFocus / localHadFocus record whether the pane's
+	// terminal currently holds the keyboard focus: a rebuild
+	// of a pane whose terminal had the focus mounts the new
+	// element focused, so the focus survives the rebuild
+	// instead of falling off the remade element. Without
+	// this, every rebuild dropped the focus even at rest —
+	// the 2026-12-08 device report (focus wrong, constant
+	// flicker): syncSignals woke the pane Dynamic on every
+	// invalidate, the element was remade, and the remade
+	// element mounted unfocused. Recorded in the pane's
+	// Focused Watch with the flag (see above), never at build
+	// time. UI thread only, like the focus flags.
+	termHadFocus  bool
+	localHadFocus bool
+	// lastTermID is the port id of the serial terminal that
+	// last gained the focus: a pane build for a different
+	// port mounts its terminal focused, exactly like 0.7.4's
+	// unconditional AutoFocus on a fresh element — startup
+	// auto-select, a pill or panel port switch, and a reselect
+	// all focus the new terminal without setting the flag. A
+	// rebuild of the same terminal does not refocus it, so a
+	// broadcast, a breath tick, or an invalidate never steals
+	// the focus from the command bar, the panel, or the find
+	// input. Recorded in the pane's Focused Watch with the
+	// flag (see above), never at build time. UI thread only,
+	// like the focus flags.
+	lastTermID string
 	// localTerm is the single global split-pane local terminal
 	// (see localterm.go): it is not in terms, so no serial path
-	// sees it. localFocusPending asks the next terminal render
-	// to focus it (set on open; consumed by the terminal
-	// section), mirroring termFocusPending. UI thread only.
-	localTerm         *localTerminal
-	localFocusPending bool
+	// sees it.
+	localTerm *localTerminal
 	// splitLayout / splitPercent are the live split state: the
 	// layout ("right" | "below") and the serial pane's share in
-	// percent (0,100]. UI thread only, like termFocusPending:
-	// the view binds &a.splitPercent to the Split, so dragging
-	// the divider writes here directly; a.settings only mirrors
-	// them for saving (see syncSplitSettings).
-	splitLayout  string
-	splitPercent float32
+	// percent (0,100]. UI thread only: the Split binds
+	// splitPercentSig, so dragging the divider writes here
+	// directly; a.settings only mirrors them for saving (see
+	// syncSplitSettings).
+	splitLayoutSig  *ui.Signal[string]
+	splitPercentSig *ui.Signal[float32]
 	// paneZoomed / zoomedPane are the Ctrl+Shift+L zoom: one
 	// pane at full terminal-area size (zoomedPane is
 	// findPaneSerial | findPaneLocal, valid only while
 	// paneZoomed). UI thread only.
-	paneZoomed bool
-	zoomedPane int
-	// helpOpen is the Ctrl+Shift+? shortcut help overlay;
-	// helpFocusPending asks its next render to take the keyboard
-	// focus, mirroring termFocusPending. UI thread only.
-	helpOpen         bool
-	helpFocusPending bool
+	paneZoomedSig *ui.Signal[bool]
+	zoomedPaneSig *ui.Signal[int]
+	// helpOpen is the Ctrl+Shift+? shortcut help overlay (the
+	// backdrop AutoFocuses on mount; no focus-pending flag).
+	// UI thread only.
+	helpOpenSig *ui.Signal[bool]
 	// lastSizeCols / lastSizeRows are the last serial size
 	// reported to the server (0,0 = none yet). mu-guarded:
 	// onSerialResize runs on the plugin's tellConn goroutine.
@@ -193,43 +229,64 @@ type nativeApp struct {
 	// focus (findPaneSerial | findPaneLocal): the find bar opens
 	// on it. findSerial / findLocal are the panes' find bars
 	// (see findbar.go). UI thread only.
-	findPane     int
-	findSerial   findState
-	findLocal    findState
-	cmdInput     string
-	cmdHistIdx   int  // index into cmdList, -1 = none
-	histNavIdx   int  // index into full history for ↑/↓ without dropdown, -1 = none
-	cmdHistHide  bool // Esc hid the dropdown; cleared on the next input edit
-	prevCmdInput string
-	// cmdList is the dropdown's match list, frozen while the user
-	// navigates it (see cmdBarView): the input is re-filled from
-	// it on every ↑/↓, so recomputing the list from the filled
-	// text would move the rows under the selection.
-	cmdList []string
-	// cmdCaretEnd asks the next command-bar render to put the
-	// caret at the end of the input (set by a history fill in
-	// cmdBarKey, consumed by cmdBarView). k.SetText only clamps
-	// the caret, it does not move it, so a fill from offset 0
-	// would otherwise leave the caret at 0. UI thread only.
-	cmdCaretEnd bool
+	findPaneSig    *ui.Signal[int]
+	findSerial     findState
+	findLocal      findState
+	cmdInputSig    *ui.Signal[string]
+	cmdHistIdxSig  *ui.Signal[int]  // index into cmdList, -1 = none
+	histNavIdx     int              // index into full history for ↑/↓ without dropdown, -1 = none
+	cmdHistHideSig *ui.Signal[bool] // Esc hid the dropdown; cleared on the next input edit
+	prevCmdInput   string
+	// cmdListSig is the dropdown's match list, frozen while the
+	// user navigates it (see cmdBarView): the input is re-filled
+	// from it on every ↑/↓, so recomputing the list from the
+	// filled text would move the rows under the selection.
+	cmdListSig *ui.Signal[[]string]
+	// cmdCaretEndSig asks for the caret at the end of the input
+	// (set by a history fill in cmdBarKey; consumed by the caret
+	// Watch in render). k.SetText only clamps the caret, it does
+	// not move it, so a fill from offset 0 would otherwise leave
+	// the caret at 0. UI thread only.
+	cmdCaretEndSig *ui.Signal[bool]
+	// cmdInputEl is the command bar's TextArea element, kept so
+	// the caret Watch can move its selection; set when the view
+	// mounts (see cmdBarView).
+	cmdInputEl *ui.TextAreaElement
+	// serialTermEl / localTermEl are the mounted terminal view
+	// elements, kept so the focus Watches can focus them; set
+	// via .Ref when the panes mount (see serialPaneView /
+	// localPaneView).
+	serialTermEl, localTermEl ui.Element
+	// pillEls are the mounted toolbar pill elements, keyed by
+	// port id, kept so the strip's drop handler can read their
+	// live centers at drop time. Plain (UI thread only):
+	// builders write it, the drop handler reads it. A pill that
+	// unmounted keeps a dead element, whose Bounds is empty.
+	pillEls map[string]ui.Element
+	// localDirSig is the local terminal's live directory (the
+	// plugin's OSC 7 report, localTerm.dir as fallback): the
+	// header reads it, and syncSignals refreshes it on every
+	// invalidate, so a cd shows within a breath tick. UI thread
+	// only: written by syncSignals, read by the view.
+	localDirSig *ui.Signal[string]
 
 	// History view.
-	history      []HistoryEntry
-	histFilter   string
-	histEditID   string // row under inline edit, "" = none
-	histEditText string
-	clearArmed   bool
+	history         []HistoryEntry
+	histFilterSig   *ui.Signal[string]
+	histEditIDSig   *ui.Signal[string] // row under inline edit, "" = none
+	histEditTextSig *ui.Signal[string]
+	clearArmedSig   *ui.Signal[bool]
 
 	// WebDAV view staging fields (UI thread only; onWebDAV copies
 	// into them under mu). Binding inputs straight to a.webdav
 	// would race the WS goroutine's whole-struct assignment.
 	// wdLast* keeps the last server-pushed config so closing the
 	// panel (or switching sections) without saving can reload it.
-	wdURL         string
-	wdUser        string
-	webdavPass    string
-	webdavIntF    float64
-	webdavMaxF    float64
+	wdURLSig      *ui.Signal[string]
+	wdUserSig     *ui.Signal[string]
+	webdavPassSig *ui.Signal[string]
+	webdavIntFSig *ui.Signal[float64]
+	webdavMaxFSig *ui.Signal[float64]
 	wdPassSet     bool
 	wdLastURL     string
 	wdLastUser    string
@@ -246,12 +303,19 @@ type nativeApp struct {
 	// two-step delete confirm: first click arms that file's
 	// button ("确认删除？"), second executes. wdBackingUp guards
 	// the 立即备份 button against double sends.
+	wdBackupsSig     *ui.Signal[[]webdavBackupFile]
+	wdListLoadingSig *ui.Signal[bool]
+	wdListLoadedSig  *ui.Signal[bool]
+	wdListErrSig     *ui.Signal[string]
+	wdDelArmedSig    *ui.Signal[string]
+	wdBackingUp      bool
+	// Plain mirrors of the list state above (Rule C): the fetch
+	// goroutine and the WS handlers write these under mu, and
+	// syncSignals copies them into the signals on invalidate.
 	wdBackups     []webdavBackupFile
 	wdListLoading bool
 	wdListLoaded  bool
 	wdListErr     string
-	wdDelArmed    string
-	wdBackingUp   bool
 
 	// Client-side recording, per port: a port's entry exists
 	// while that port is recording (local file + bytes so far).
@@ -279,32 +343,32 @@ type nativeApp struct {
 	autoConnect map[string]bool
 
 	// Add-port modal.
-	addOpen  bool
-	addPath  string
-	addAlias string
-	drafts   map[string]*portDraft
+	addOpenSig  *ui.Signal[bool]
+	addPathSig  *ui.Signal[string]
+	addAliasSig *ui.Signal[string]
+	drafts      map[string]*portDraft
 
 	// Settings panel (Ctrl+,): fixed-width side panel, "" filter =
 	// show all sections, otherwise only that section.
-	settingsOpen bool
-	panelSection string
-	panelSearch  string
+	settingsOpenSig *ui.Signal[bool]
+	panelSectionSig *ui.Signal[string]
+	panelSearchSig  *ui.Signal[string]
 	// portsTab expansion: at most one config row and one alias row
 	// open at a time (empty = none).
-	portConfigOpen string
-	portAliasOpen  string
+	portConfigOpenSig *ui.Signal[string]
+	portAliasOpenSig  *ui.Signal[string]
 
 	// Settings view staging fields: inputs bind here (UI thread
 	// only); the appearance section's own Save button copies them
 	// into settings under mu. Binding inputs straight to settings
 	// would race the WS goroutine's settings reads.
-	setScrollF      float64
-	setFontSizeF    float64
-	setFontFamily   string
-	setTermTheme    string
-	setCopyOnSelect bool
-	setMultiplexer  string // local terminal multiplexer ("tmux" | "无")
-	setTmuxSession  string // tmux session name for a new local terminal
+	setScrollFSig      *ui.Signal[float64]
+	setFontSizeFSig    *ui.Signal[float64]
+	setFontFamilySig   *ui.Signal[string]
+	setTermThemeSig    *ui.Signal[string]
+	setCopyOnSelectSig *ui.Signal[bool]
+	setMultiplexerSig  *ui.Signal[string] // local terminal multiplexer ("tmux" | "无")
+	setTmuxSessionSig  *ui.Signal[string] // tmux session name for a new local terminal
 
 	// Reconnect target (set by main once the base URL is known).
 	base string
@@ -317,12 +381,7 @@ type nativeApp struct {
 	// OnBeforeQuit so the close handler lets a real quit through.
 	// Both are touched only on the UI thread (setupTray, the
 	// OnClose handler, OnBeforeQuit), like the previous client's.
-	// sniTray is the Linux StatusNotifierItem tray (see
-	// sni_tray_linux.go): non-nil only on Linux when the SNI tray
-	// registered, same UI-thread-only rule; it is stopped in
-	// shutdown.
 	tray     *mygo.Tray
-	sniTray  sniTrayHandle
 	quitting bool
 
 	// Dot flash driver: a ticker flips breathTarget between dim
@@ -332,40 +391,274 @@ type nativeApp struct {
 	// to match the ticker period, so it never settled and mygo
 	// redrew the whole window at display refresh rate while any
 	// port was connected. Started once from main; stopped on
-	// shutdown. Render reads it through snapshot, never live.
+	// shutdown. The view reads it through breathSig, never live.
 	breathTarget float32
 	breathOnce   sync.Once
 	breathStop   chan struct{}
+
+	// View signals for server-driven state (mygo 1.0 retained
+	// mode): the plain fields above stay the source of truth —
+	// WS goroutines and handlers write them under mu — and
+	// invalidate() copies them into these signals on the UI
+	// thread (see syncSignals). The view reads only the signals.
+	// Signals for UI-only or input-bound state live next to the
+	// plain fields they replace, above; this block holds only
+	// the mirrored ones.
+	portListSig  *ui.Signal[[]PortInfo]
+	selectedSig  *ui.Signal[string]
+	settingsSig  *ui.Signal[Settings]
+	statusSig    *ui.Signal[string]
+	wsConnSig    *ui.Signal[bool]
+	historySig   *ui.Signal[[]HistoryEntry]
+	termsSig     *ui.Signal[map[string]*termSession]
+	localTermSig *ui.Signal[*localTerminal]
+	logStateSig  *ui.Signal[map[string]portLogState]
+	breathSig    *ui.Signal[float32]
+	fontFamsSig  *ui.Signal[[]string]
+	wdPassSetSig *ui.Signal[bool]
+	// viewGenSig is a generation counter the terminal pane
+	// Dynamic reads: bumping it rebuilds the pane once. The
+	// only bumper is pokeTerminalView, for the plugin view's
+	// refresh (see there): mirror Sets are now no-ops when
+	// nothing changed, so an invalidate alone no longer
+	// rebuilds, and the find search's first refresh would
+	// otherwise never come.
+	viewGenSig *ui.Signal[int]
+	// ctx is the window context captured when the view mounts;
+	// invalidate() posts the signal sync through it, so WS
+	// goroutines never touch signals off the UI thread. Guarded
+	// by ctxMu: render sets it on the UI thread while a WS
+	// callback may read it.
+	ctxMu sync.Mutex
+	ctx   *ui.Context
 }
 
 func newNativeApp(embedded localServer) *nativeApp {
 	s := loadSettings()
 	a := &nativeApp{
-		embedded:     embedded,
-		ports:        map[string]PortInfo{},
-		terms:        map[string]*termSession{},
-		drafts:       map[string]*portDraft{},
-		settings:     s,
-		panelSection: "",
-		fontFams:     listMonoFontFamilies(),
-		status:       "就绪",
-		cmdHistIdx:   -1,
-		histNavIdx:   -1,
-		setScrollF:   float64(s.Scrollback),
-		setFontSizeF: float64(s.FontSize),
+		embedded:   embedded,
+		ports:      map[string]PortInfo{},
+		terms:      map[string]*termSession{},
+		drafts:     map[string]*portDraft{},
+		settings:   s,
+		fontFams:   listMonoFontFamilies(),
+		status:     "就绪",
+		histNavIdx: -1,
 	}
-	a.setFontFamily = s.FontFamily
-	a.setTermTheme = s.TermTheme
-	a.setCopyOnSelect = s.CopyOnSelect
-	a.setMultiplexer = s.Multiplexer
-	a.setTmuxSession = s.TmuxSession
-	a.splitLayout = s.SplitLayout
-	a.splitPercent = s.SplitPercent
 	a.breathTarget = 1.0
 	a.breathStop = make(chan struct{})
-	a.webdavIntF = 60
-	a.webdavMaxF = 10
+	a.ensureSignals()
+	a.setTermThemeSig.Set(s.TermTheme)
+	a.setFontFamilySig.Set(s.FontFamily)
+	a.setCopyOnSelectSig.Set(s.CopyOnSelect)
+	a.setMultiplexerSig.Set(s.Multiplexer)
+	a.setTmuxSessionSig.Set(s.TmuxSession)
+	a.setScrollFSig.Set(float64(s.Scrollback))
+	a.setFontSizeFSig.Set(float64(s.FontSize))
+	a.splitLayoutSig.Set(s.SplitLayout)
+	a.splitPercentSig.Set(s.SplitPercent)
+	a.webdavIntFSig.Set(60)
+	a.webdavMaxFSig.Set(10)
 	return a
+}
+
+// ensureSignalStructs creates every view signal the app still
+// lacks (tests build nativeApp literals without them; the real app
+// goes through newNativeApp). It only creates: it writes no
+// signal, so render may call it at mount — writing a signal in
+// the view body would be an OwnedWrite. The mirrors are synced
+// by ensureSignals (newNativeApp, tests) and by invalidate
+// afterwards, never here.
+func (a *nativeApp) ensureSignalStructs() {
+	newS := func() *ui.Signal[string] { return ui.NewSignal("") }
+	newB := func() *ui.Signal[bool] { return ui.NewSignal(false) }
+	newI := func() *ui.Signal[int] { return ui.NewSignal(0) }
+	newF := func() *ui.Signal[float64] { return ui.NewSignal(float64(0)) }
+	newF32 := func() *ui.Signal[float32] { return ui.NewSignal(float32(0)) }
+	if a.splitLayoutSig == nil {
+		a.splitLayoutSig = newS()
+	}
+	if a.splitPercentSig == nil {
+		a.splitPercentSig = newF32()
+	}
+	if a.localDirSig == nil {
+		a.localDirSig = newS()
+	}
+	if a.pillEls == nil {
+		a.pillEls = map[string]ui.Element{}
+	}
+	if a.paneZoomedSig == nil {
+		a.paneZoomedSig = newB()
+	}
+	if a.zoomedPaneSig == nil {
+		a.zoomedPaneSig = newI()
+	}
+	if a.helpOpenSig == nil {
+		a.helpOpenSig = newB()
+	}
+	if a.findPaneSig == nil {
+		a.findPaneSig = newI()
+	}
+	if a.cmdInputSig == nil {
+		a.cmdInputSig = newS()
+	}
+	if a.cmdHistIdxSig == nil {
+		a.cmdHistIdxSig = ui.NewSignal(-1)
+	}
+	if a.cmdHistHideSig == nil {
+		a.cmdHistHideSig = newB()
+	}
+	if a.cmdListSig == nil {
+		a.cmdListSig = ui.NewSignalFunc([]string(nil), slices.Equal)
+	}
+	if a.cmdCaretEndSig == nil {
+		a.cmdCaretEndSig = newB()
+	}
+	if a.histFilterSig == nil {
+		a.histFilterSig = newS()
+	}
+	if a.histEditIDSig == nil {
+		a.histEditIDSig = newS()
+	}
+	if a.histEditTextSig == nil {
+		a.histEditTextSig = newS()
+	}
+	if a.clearArmedSig == nil {
+		a.clearArmedSig = newB()
+	}
+	if a.wdURLSig == nil {
+		a.wdURLSig = newS()
+	}
+	if a.wdUserSig == nil {
+		a.wdUserSig = newS()
+	}
+	if a.webdavPassSig == nil {
+		a.webdavPassSig = newS()
+	}
+	if a.webdavIntFSig == nil {
+		a.webdavIntFSig = newF()
+	}
+	if a.webdavMaxFSig == nil {
+		a.webdavMaxFSig = newF()
+	}
+	if a.addOpenSig == nil {
+		a.addOpenSig = newB()
+	}
+	if a.addPathSig == nil {
+		a.addPathSig = newS()
+	}
+	if a.addAliasSig == nil {
+		a.addAliasSig = newS()
+	}
+	if a.settingsOpenSig == nil {
+		a.settingsOpenSig = newB()
+	}
+	if a.panelSectionSig == nil {
+		a.panelSectionSig = newS()
+	}
+	if a.panelSearchSig == nil {
+		a.panelSearchSig = newS()
+	}
+	if a.portConfigOpenSig == nil {
+		a.portConfigOpenSig = newS()
+	}
+	if a.portAliasOpenSig == nil {
+		a.portAliasOpenSig = newS()
+	}
+	if a.setScrollFSig == nil {
+		a.setScrollFSig = newF()
+	}
+	if a.setFontSizeFSig == nil {
+		a.setFontSizeFSig = newF()
+	}
+	if a.setFontFamilySig == nil {
+		a.setFontFamilySig = newS()
+	}
+	if a.setTermThemeSig == nil {
+		a.setTermThemeSig = newS()
+	}
+	if a.setCopyOnSelectSig == nil {
+		a.setCopyOnSelectSig = newB()
+	}
+	if a.setMultiplexerSig == nil {
+		a.setMultiplexerSig = newS()
+	}
+	if a.setTmuxSessionSig == nil {
+		a.setTmuxSessionSig = newS()
+	}
+	if a.wdBackupsSig == nil {
+		a.wdBackupsSig = ui.NewSignalFunc([]webdavBackupFile(nil), slices.Equal)
+	}
+	if a.wdListLoadingSig == nil {
+		a.wdListLoadingSig = newB()
+	}
+	if a.wdListLoadedSig == nil {
+		a.wdListLoadedSig = newB()
+	}
+	if a.wdListErrSig == nil {
+		a.wdListErrSig = newS()
+	}
+	if a.wdDelArmedSig == nil {
+		a.wdDelArmedSig = newS()
+	}
+	if a.portListSig == nil {
+		a.portListSig = ui.NewSignalFunc([]PortInfo(nil), slices.Equal)
+	}
+	if a.selectedSig == nil {
+		a.selectedSig = newS()
+	}
+	if a.settingsSig == nil {
+		a.settingsSig = ui.NewSignal(Settings{})
+	}
+	if a.statusSig == nil {
+		a.statusSig = newS()
+	}
+	if a.wsConnSig == nil {
+		a.wsConnSig = newB()
+	}
+	if a.historySig == nil {
+		a.historySig = ui.NewSignalFunc([]HistoryEntry(nil), slices.Equal)
+	}
+	if a.termsSig == nil {
+		a.termsSig = ui.NewSignalFunc(map[string]*termSession(nil), maps.Equal)
+	}
+	if a.localTermSig == nil {
+		a.localTermSig = ui.NewSignal[*localTerminal](nil)
+	}
+	if a.logStateSig == nil {
+		a.logStateSig = ui.NewSignalFunc(map[string]portLogState(nil), maps.Equal)
+	}
+	if a.breathSig == nil {
+		a.breathSig = newF32()
+	}
+	if a.fontFamsSig == nil {
+		a.fontFamsSig = ui.NewSignalFunc([]string(nil), slices.Equal)
+	}
+	if a.wdPassSetSig == nil {
+		a.wdPassSetSig = newB()
+	}
+	if a.viewGenSig == nil {
+		a.viewGenSig = ui.NewSignal(0)
+	}
+}
+
+// ensureSignals creates every view signal the app still lacks
+// and refreshes the server-driven mirrors from the plain fields,
+// so a view mounted after plain state changed still shows
+// current values. Input-bound and UI-only signals have no plain
+// source: they are created at their zero values and never synced
+// here. Idempotent; newNativeApp and tests call it after mutating
+// plain state. It must NOT run in render's body: syncSignals
+// writes signals, which the retained mode reports as OwnedWrites
+// — render calls ensureSignalStructs instead.
+func (a *nativeApp) ensureSignals() {
+	a.ensureSignalStructs()
+	// A zero or out-of-range percent (e.g. a test-built app)
+	// reads as the default, as the old per-frame clamp did.
+	if v := a.splitPercentSig.Peek(); v <= 0 || v > 100 {
+		a.splitPercentSig.Set(defaultSplitPercent)
+	}
+	a.syncSignals()
 }
 
 // setBase records the server base URL for reconnect.
@@ -501,10 +794,193 @@ func (a *nativeApp) onWSDisconnect(client *wsClient) {
 	a.invalidate()
 }
 
-func (a *nativeApp) invalidate() {
-	if a.win != nil {
-		a.win.Invalidate()
+// syncSignals copies the server-driven plain fields into their
+// view signals. It runs on the UI thread only (via invalidate's
+// Post, or directly from ensureSignals at mount). Nil-safe: a
+// test-built app that never mounted has no signals yet.
+func (a *nativeApp) syncSignals() {
+	a.mu.Lock()
+	ports := a.ports
+	portIDs := append([]string(nil), a.portIDs...)
+	selected := a.selected
+	settings := a.settings
+	status := a.status
+	wsConn := a.wsConnected
+	history := append([]HistoryEntry(nil), a.history...)
+	terms := make(map[string]*termSession, len(a.terms))
+	for id, sess := range a.terms {
+		terms[id] = sess
 	}
+	localTerm := a.localTerm
+	breath := a.breathTarget
+	fontFams := append([]string(nil), a.fontFams...)
+	wdPassSet := a.wdPassSet
+	wdBackups := append([]webdavBackupFile(nil), a.wdBackups...)
+	wdListLoading := a.wdListLoading
+	wdListLoaded := a.wdListLoaded
+	wdListErr := a.wdListErr
+	a.mu.Unlock()
+	portList := make([]PortInfo, 0, len(portIDs))
+	for _, id := range portIDs {
+		if info, ok := ports[id]; ok {
+			portList = append(portList, info)
+		}
+	}
+	if a.portListSig != nil {
+		a.portListSig.Set(portList)
+	}
+	if a.selectedSig != nil {
+		a.selectedSig.Set(selected)
+	}
+	if a.settingsSig != nil {
+		a.settingsSig.Set(settings)
+	}
+	if a.statusSig != nil {
+		a.statusSig.Set(status)
+	}
+	if a.wsConnSig != nil {
+		a.wsConnSig.Set(wsConn)
+	}
+	if a.historySig != nil {
+		a.historySig.Set(history)
+	}
+	if a.termsSig != nil {
+		a.termsSig.Set(terms)
+	}
+	if a.localTermSig != nil {
+		a.localTermSig.Set(localTerm)
+	}
+	// The local terminal's live directory (OSC 7): the plugin
+	// holds it, not a plain field, so it is read here — on the
+	// UI thread, via the invalidate post — and mirrored for the
+	// header. The starting directory is the fallback while the
+	// shell has not reported one yet. An unchanged value does
+	// not notify (string ==), so the header only rebuilds on a
+	// real cd.
+	localDir := ""
+	if localTerm != nil {
+		if localTerm.term != nil {
+			localDir = localTerm.term.Dir()
+		}
+		if localDir == "" {
+			localDir = localTerm.dir
+		}
+	}
+	if a.localDirSig != nil {
+		a.localDirSig.Set(localDir)
+	}
+	if a.breathSig != nil {
+		a.breathSig.Set(breath)
+	}
+	if a.fontFamsSig != nil {
+		a.fontFamsSig.Set(fontFams)
+	}
+	if a.wdPassSetSig != nil {
+		a.wdPassSetSig.Set(wdPassSet)
+	}
+	if a.wdBackupsSig != nil {
+		a.wdBackupsSig.Set(wdBackups)
+	}
+	if a.wdListLoadingSig != nil {
+		a.wdListLoadingSig.Set(wdListLoading)
+	}
+	if a.wdListLoadedSig != nil {
+		a.wdListLoadedSig.Set(wdListLoaded)
+	}
+	if a.wdListErrSig != nil {
+		a.wdListErrSig.Set(wdListErr)
+	}
+	// Recording indicators come from local files, not the
+	// server. This is the one place that nests app mutex ->
+	// recMu; no path takes them in the reverse order (see
+	// recording.go).
+	a.recMu.Lock()
+	var logState map[string]portLogState
+	if len(a.recordings) > 0 {
+		logState = make(map[string]portLogState, len(a.recordings))
+		for id, rec := range a.recordings {
+			logState[id] = portLogState{filename: rec.path, size: rec.size}
+		}
+	}
+	a.recMu.Unlock()
+	if a.logStateSig != nil {
+		a.logStateSig.Set(logState)
+	}
+	// A focus request that lands while the pane's element
+	// already exists must reach the live element: AutoFocus
+	// only applies at build time, and no-op invalidates no
+	// longer rebuild the pane (see the mirror-signal equality
+	// above), so a request would otherwise wait for a rebuild
+	// that never comes — Enter in the command bar and the
+	// Ctrl+Shift+[ / ] pane jump both set the flag and then
+	// invalidate, and the focus stayed where it was. Focus()
+	// is a no-op on a stale Ref (an element removed by a
+	// rebuild, or never built), so a request for a pane that
+	// is not built yet still lingers for the next build, and
+	// the flag still clears in the Focused Watch when the
+	// focus lands. UI thread only, like the rest of this
+	// function.
+	if a.termFocusPending && a.serialTermEl.Valid() {
+		a.serialTermEl.Focus()
+	}
+	if a.localFocusPending && a.localTermEl.Valid() {
+		a.localTermEl.Focus()
+	}
+}
+
+// setCtx records the window context for invalidate's Post.
+// Called from render at mount, on the UI thread.
+func (a *nativeApp) setCtx(c *ui.Context) {
+	a.ctxMu.Lock()
+	a.ctx = c
+	a.ctxMu.Unlock()
+}
+
+// setSig sets a view signal, tolerating a test-built app whose
+// signals were never created (render creates them at mount via
+// ensureSignals).
+func setSig[T any](sig *ui.Signal[T], v T) {
+	if sig != nil {
+		sig.Set(v)
+	}
+}
+
+// peekSig reads a view signal without subscribing, tolerating a
+// test-built app whose signals were never created (zero value).
+func peekSig[T any](sig *ui.Signal[T]) (v T) {
+	if sig != nil {
+		return sig.Peek()
+	}
+	return
+}
+
+func (a *nativeApp) invalidate() {
+	a.ctxMu.Lock()
+	ctx := a.ctx
+	a.ctxMu.Unlock()
+	// Post is safe from any goroutine and drops silently once
+	// the window is gone; before mount there is no view to
+	// update, so there is nothing to do.
+	if ctx != nil {
+		ctx.Post(func() { a.syncSignals() })
+	}
+}
+
+// pokeTerminalView rebuilds the terminal pane once, so the
+// plugin's view refreshes. It is the way to make the view
+// refresh on demand for a find search starting: the search
+// only advances on a view refresh, and with the box settled
+// and the focus in the find input (no cursor blink) there
+// is no other refresh source — the search would sit at
+// Searching forever. The rebuild itself no longer leaves the
+// draw hook dead: mygo 1.0.0-beta.8 fixed that upstream (the
+// old root's cleanup only clears the hook it stored), so the
+// poke is one rebuild, not a workaround for a dead hook. One rebuild per
+// search start, not per keystroke: while a search is already
+// driving, its own timer keeps refreshing, so later query
+// changes ride along without a poke (see the query Watch).
+func (a *nativeApp) pokeTerminalView() {
+	setSig(a.viewGenSig, peekSig(a.viewGenSig)+1)
 }
 
 func (a *nativeApp) setStatus(format string, args ...any) {
@@ -803,16 +1279,7 @@ func (a *nativeApp) onHistory(entries []HistoryEntry) {
 
 func (a *nativeApp) onWebDAV(cfg WebDAVConfig) {
 	a.mu.Lock()
-	a.wdURL = cfg.URL
-	a.wdUser = cfg.Username
 	a.wdPassSet = cfg.PasswordSet
-	if cfg.Interval > 0 {
-		a.webdavIntF = float64(cfg.Interval)
-	}
-	if cfg.MaxBackups > 0 {
-		a.webdavMaxF = float64(cfg.MaxBackups)
-	}
-	a.webdavPass = ""
 	a.wdLastURL = cfg.URL
 	a.wdLastUser = cfg.Username
 	a.wdLastPassSet = cfg.PasswordSet
@@ -823,7 +1290,37 @@ func (a *nativeApp) onWebDAV(cfg WebDAVConfig) {
 		a.wdLastMaxF = float64(cfg.MaxBackups)
 	}
 	a.mu.Unlock()
-	a.invalidate()
+	// The staging inputs bind to signals, which only the UI
+	// thread may write: post the update (this runs on the WS
+	// read loop's goroutine). Before mount there is no panel
+	// to update; reloadPanelStaging re-reads wdLast* when the
+	// panel opens.
+	a.ctxMu.Lock()
+	ctx := a.ctx
+	a.ctxMu.Unlock()
+	if ctx == nil {
+		return
+	}
+	url, user := cfg.URL, cfg.Username
+	interval, maxBackups := cfg.Interval, cfg.MaxBackups
+	ctx.Post(func() {
+		if a.wdURLSig != nil {
+			a.wdURLSig.Set(url)
+		}
+		if a.wdUserSig != nil {
+			a.wdUserSig.Set(user)
+		}
+		if interval > 0 && a.webdavIntFSig != nil {
+			a.webdavIntFSig.Set(float64(interval))
+		}
+		if maxBackups > 0 && a.webdavMaxFSig != nil {
+			a.webdavMaxFSig.Set(float64(maxBackups))
+		}
+		if a.webdavPassSig != nil {
+			a.webdavPassSig.Set("")
+		}
+		a.syncSignals() // wdPassSet mirror
+	})
 }
 
 // portLogState is one port's recording indicator for the
@@ -1062,7 +1559,7 @@ func (a *nativeApp) selectAdjacentPort(dir int) {
 	}
 	a.selectPort(target)
 	a.termFocusPending = true
-	a.cmdHistHide = true
+	setSig(a.cmdHistHideSig, true)
 }
 
 // movePortTo moves dragged to index in pill order (clamped to
@@ -1204,26 +1701,65 @@ func (a *nativeApp) closeRetainedPort(id string) {
 // README). Ctrl+Shift+C is deliberately NOT intercepted here:
 // with DevTools off, the framework no longer preempts it, so it
 // reaches the plugin's own copy handler.
-func (a *nativeApp) terminalKeyHandled(portID string, mods ui.Modifiers, key ui.Key) bool {
-	if mods&ui.Ctrl != 0 && key == ui.KeyS {
-		a.saveOutputFor(portID)
+// windowShortcutKey runs the window-wide shortcuts for a key the
+// terminal plugin would otherwise send to the program: in 1.0 the
+// engine gives the focused element's OnKey the first crack, and
+// the plugin sends any key OnKey leaves to the program — never on
+// to the window's shortcuts. So the shortcuts only survive with
+// a terminal focused by being claimed here, the plugin's designed
+// interception point (see terminalKeyHandled, and the local
+// terminal's OnKey). The window-level ui.Shortcut registrations
+// in render cover the same actions when the focus is elsewhere
+// (command bar, panel); a key reaches exactly one of the two.
+// While the help overlay is open every shortcut only closes it
+// (the overlay's backdrop holds the focus then, so this is a
+// second guard).
+func (a *nativeApp) windowShortcutKey(mods ui.Modifiers, key ui.Key) bool {
+	if a.closeIfHelpOpen() {
 		return true
 	}
 	if mods&ui.Ctrl != 0 && key == ui.KeyComma {
 		a.toggleSettings()
 		return true
 	}
-	if mods&ui.Ctrl != 0 && mods&ui.Shift != 0 {
-		switch key {
-		case ui.KeyLeft:
-			a.selectAdjacentPort(-1)
-			return true
-		case ui.KeyRight:
-			a.selectAdjacentPort(1)
-			return true
-		}
+	if mods&ui.Ctrl == 0 || mods&ui.Shift == 0 {
+		return false
 	}
-	return false
+	switch key {
+	case ui.KeyLeft:
+		a.selectAdjacentPort(-1)
+	case ui.KeyRight:
+		a.selectAdjacentPort(1)
+	case ui.KeyF:
+		a.openFindBar()
+	case ui.KeyEnter:
+		a.toggleLocalTerminal()
+	case ui.KeyL:
+		a.toggleZoom()
+	case ui.KeyK:
+		a.clearFocusedPane()
+	case ui.KeySlash:
+		a.openHelp()
+	case ui.KeyBracketLeft:
+		a.focusPane(findPaneSerial)
+	case ui.KeyBracketRight:
+		a.focusPane(findPaneLocal)
+	default:
+		return false
+	}
+	return true
+}
+
+// terminalKeyHandled is the serial terminals' OnKey: Ctrl+S saves
+// the current serial output, and the window shortcuts (see
+// windowShortcutKey) are claimed before the plugin can send them
+// to the serial program. Anything else reaches the program.
+func (a *nativeApp) terminalKeyHandled(portID string, mods ui.Modifiers, key ui.Key) bool {
+	if mods&ui.Ctrl != 0 && key == ui.KeyS {
+		a.saveOutputFor(portID)
+		return true
+	}
+	return a.windowShortcutKey(mods, key)
 }
 
 // --- actions (UI thread) -------------------------------------------
@@ -1416,17 +1952,17 @@ func configFromDraft(draft *portDraft, info PortInfo) (baud, databits int, stopb
 	if draft == nil {
 		return
 	}
-	if v, err := strconv.Atoi(draft.baud); err == nil && v > 0 {
+	if v, err := strconv.Atoi(draft.baud.Peek()); err == nil && v > 0 {
 		baud = v
 	}
-	if v, err := strconv.Atoi(draft.databits); err == nil && v > 0 {
+	if v, err := strconv.Atoi(draft.databits.Peek()); err == nil && v > 0 {
 		databits = v
 	}
-	if v, err := strconv.ParseFloat(draft.stopbit, 64); err == nil && v > 0 {
+	if v, err := strconv.ParseFloat(draft.stopbit.Peek(), 64); err == nil && v > 0 {
 		stopbit = v
 	}
-	if draft.parity != "" {
-		parity = draft.parity
+	if draft.parity.Peek() != "" {
+		parity = draft.parity.Peek()
 	}
 	return
 }
@@ -1456,7 +1992,7 @@ func (a *nativeApp) saveCardAlias(id string) {
 	if client == nil || id == "" || draft == nil {
 		return
 	}
-	alias := strings.TrimSpace(draft.alias)
+	alias := strings.TrimSpace(draft.alias.Peek())
 	if err := client.SetPortAlias(id, alias); err != nil {
 		a.setStatus("保存别名失败: %v", err)
 		return
@@ -1507,18 +2043,19 @@ func commandWire(text string) string {
 // sendCommandBar sends the command bar's line and clears it.
 func (a *nativeApp) sendCommandBar() {
 	a.mu.Lock()
-	id, text := a.selected, a.cmdInput
+	id := a.selected
 	a.mu.Unlock()
+	text := peekSig(a.cmdInputSig)
 	a.deliverCommand(id, text)
+	setSig(a.cmdInputSig, "")
+	setSig(a.cmdHistIdxSig, -1)
 	a.mu.Lock()
-	a.cmdInput = ""
-	a.cmdHistIdx = -1
 	a.histNavIdx = -1
 	a.mu.Unlock()
 	// As in the Enter path: the input is empty now, so a fill's
 	// caret request is moot — and applying it would yank the
 	// focus back to the input.
-	a.cmdCaretEnd = false
+	setSig(a.cmdCaretEndSig, false)
 	a.invalidate()
 }
 
@@ -1677,25 +2214,21 @@ func (a *nativeApp) toggleLoggingFor(portID string) {
 // editor (no modal): the row's text becomes an editable field
 // with its own save/cancel buttons.
 func (a *nativeApp) startInlineHistoryEdit(id, cmd string) {
-	a.mu.Lock()
-	a.histEditID = id
-	a.histEditText = cmd
-	a.mu.Unlock()
+	setSig(a.histEditIDSig, id)
+	setSig(a.histEditTextSig, cmd)
 	a.invalidate()
 }
 
 func (a *nativeApp) cancelInlineHistoryEdit() {
-	a.mu.Lock()
-	a.histEditID = ""
-	a.mu.Unlock()
+	setSig(a.histEditIDSig, "")
 	a.invalidate()
 }
 
 func (a *nativeApp) saveInlineHistoryEdit() {
 	a.mu.Lock()
 	client := a.client
-	id, text := a.histEditID, a.histEditText
 	a.mu.Unlock()
+	id, text := peekSig(a.histEditIDSig), peekSig(a.histEditTextSig)
 	if client == nil || id == "" || strings.TrimSpace(text) == "" {
 		return
 	}
@@ -1703,9 +2236,7 @@ func (a *nativeApp) saveInlineHistoryEdit() {
 		a.setStatus("编辑失败: %v", err)
 		return
 	}
-	a.mu.Lock()
-	a.histEditID = ""
-	a.mu.Unlock()
+	setSig(a.histEditIDSig, "")
 	a.invalidate()
 }
 
@@ -1730,8 +2261,8 @@ func (a *nativeApp) clearHistory() {
 	a.mu.Lock()
 	client := a.client
 	entries := append([]HistoryEntry(nil), a.history...)
-	a.clearArmed = false
 	a.mu.Unlock()
+	setSig(a.clearArmedSig, false)
 	if client == nil {
 		return
 	}
@@ -1854,14 +2385,14 @@ func (a *nativeApp) importHistory(merge bool) {
 func (a *nativeApp) saveWebDAV() {
 	a.mu.Lock()
 	client := a.client
-	cfg := WebDAVConfig{
-		URL:        a.wdURL,
-		Username:   a.wdUser,
-		Interval:   int(a.webdavIntF),
-		MaxBackups: int(a.webdavMaxF),
-	}
-	pass := a.webdavPass
 	a.mu.Unlock()
+	cfg := WebDAVConfig{
+		URL:        peekSig(a.wdURLSig),
+		Username:   peekSig(a.wdUserSig),
+		Interval:   int(peekSig(a.webdavIntFSig)),
+		MaxBackups: int(peekSig(a.webdavMaxFSig)),
+	}
+	pass := peekSig(a.webdavPassSig)
 	if client == nil {
 		return
 	}
@@ -1875,8 +2406,8 @@ func (a *nativeApp) saveWebDAV() {
 func (a *nativeApp) clearWebDAVPassword() {
 	a.mu.Lock()
 	client := a.client
-	cfg := WebDAVConfig{URL: a.wdURL, Username: a.wdUser}
 	a.mu.Unlock()
+	cfg := WebDAVConfig{URL: peekSig(a.wdURLSig), Username: peekSig(a.wdUserSig)}
 	if client == nil {
 		return
 	}
@@ -1905,16 +2436,16 @@ func (a *nativeApp) clearWebDAVPassword() {
 // Runs off the UI thread; results land on the status line.
 func (a *nativeApp) testWebDAV() {
 	a.mu.Lock()
-	cfg := WebDAVConfig{
-		URL:        a.wdURL,
-		Username:   a.wdUser,
-		Interval:   int(a.webdavIntF),
-		MaxBackups: int(a.webdavMaxF),
-	}
-	pass := a.webdavPass
 	client := a.client
 	base := a.base
 	a.mu.Unlock()
+	cfg := WebDAVConfig{
+		URL:        peekSig(a.wdURLSig),
+		Username:   peekSig(a.wdUserSig),
+		Interval:   int(peekSig(a.webdavIntFSig)),
+		MaxBackups: int(peekSig(a.webdavMaxFSig)),
+	}
+	pass := peekSig(a.webdavPassSig)
 	if strings.TrimSpace(cfg.URL) == "" {
 		a.setStatus("请先填写 WebDAV 服务器 URL")
 		return
@@ -2107,18 +2638,18 @@ func (a *nativeApp) deleteWebDAVBackupFile(name string) {
 // It is the section's own Save button — there is no panel-wide
 // save bar anymore, so every section saves where it lives.
 func (a *nativeApp) applyAppearanceSettings() {
-	// The dragged percent lives only in a.splitPercent until a
+	// The dragged percent lives only in splitPercentSig until a
 	// save; sync it into the settings struct first, or this
 	// save would write the stale saved value over it.
 	a.syncSplitSettings()
 	a.mu.Lock()
-	a.settings.Scrollback = int(a.setScrollF)
-	a.settings.FontSize = int(a.setFontSizeF)
-	a.settings.FontFamily = a.setFontFamily
-	a.settings.TermTheme = a.setTermTheme
-	a.settings.CopyOnSelect = a.setCopyOnSelect
-	a.settings.Multiplexer = a.setMultiplexer
-	a.settings.TmuxSession = a.setTmuxSession
+	a.settings.Scrollback = int(peekSig(a.setScrollFSig))
+	a.settings.FontSize = int(peekSig(a.setFontSizeFSig))
+	a.settings.FontFamily = peekSig(a.setFontFamilySig)
+	a.settings.TermTheme = peekSig(a.setTermThemeSig)
+	a.settings.CopyOnSelect = peekSig(a.setCopyOnSelectSig)
+	a.settings.Multiplexer = peekSig(a.setMultiplexerSig)
+	a.settings.TmuxSession = peekSig(a.setTmuxSessionSig)
 	s := a.settings
 	terms := make([]*termSession, 0, len(a.terms))
 	for _, sess := range a.terms {
@@ -2170,10 +2701,7 @@ func (a *nativeApp) toggleAppTheme() {
 // filter. openSettings itself stays open-only: the empty state's
 // button, in-panel entries, and later pill buttons still use it.
 func (a *nativeApp) toggleSettings() {
-	a.mu.Lock()
-	open := a.settingsOpen
-	a.mu.Unlock()
-	if open {
+	if peekSig(a.settingsOpenSig) {
 		a.cancelSettings()
 	} else {
 		a.openSettings()
@@ -2185,19 +2713,15 @@ func (a *nativeApp) toggleSettings() {
 // Ctrl+,: Context.Shortcut (checked in render) does not fire when
 // the terminal view itself consumed the key.
 func (a *nativeApp) openSettings() {
-	a.mu.Lock()
-	a.settingsOpen = true
-	a.mu.Unlock()
+	setSig(a.settingsOpenSig, true)
 	a.invalidate()
 }
 
 // openSettingsSection shows the settings panel filtered to one
 // section (the empty state's "前往端口管理" button uses ports).
 func (a *nativeApp) openSettingsSection(section string) {
-	a.mu.Lock()
-	a.panelSection = section
-	a.settingsOpen = true
-	a.mu.Unlock()
+	setSig(a.panelSectionSig, section)
+	setSig(a.settingsOpenSig, true)
 	a.invalidate()
 }
 
@@ -2206,11 +2730,9 @@ func (a *nativeApp) openSettingsSection(section string) {
 // expanded inline. It does not switch the current terminal —
 // the button is about this port, not the selected one.
 func (a *nativeApp) openPortSettings(portID string) {
-	a.mu.Lock()
-	a.panelSection = settingsTabPorts
-	a.settingsOpen = true
-	a.portConfigOpen = portID
-	a.mu.Unlock()
+	setSig(a.panelSectionSig, settingsTabPorts)
+	setSig(a.settingsOpenSig, true)
+	setSig(a.portConfigOpenSig, portID)
 	a.invalidate()
 }
 
@@ -2220,15 +2742,13 @@ func (a *nativeApp) reloadSettingsStaging() {
 	a.mu.Lock()
 	s := a.settings
 	a.mu.Unlock()
-	a.mu.Lock()
-	a.setScrollF = float64(s.Scrollback)
-	a.setFontSizeF = float64(s.FontSize)
-	a.setFontFamily = s.FontFamily
-	a.setTermTheme = s.TermTheme
-	a.setCopyOnSelect = s.CopyOnSelect
-	a.setMultiplexer = s.Multiplexer
-	a.setTmuxSession = s.TmuxSession
-	a.mu.Unlock()
+	setSig(a.setScrollFSig, float64(s.Scrollback))
+	setSig(a.setFontSizeFSig, float64(s.FontSize))
+	setSig(a.setFontFamilySig, s.FontFamily)
+	setSig(a.setTermThemeSig, s.TermTheme)
+	setSig(a.setCopyOnSelectSig, s.CopyOnSelect)
+	setSig(a.setMultiplexerSig, s.Multiplexer)
+	setSig(a.setTmuxSessionSig, s.TmuxSession)
 }
 
 // reloadPanelStaging drops every un-saved panel edit at once:
@@ -2240,29 +2760,75 @@ func (a *nativeApp) reloadSettingsStaging() {
 func (a *nativeApp) reloadPanelStaging() {
 	a.reloadSettingsStaging()
 	a.mu.Lock()
-	a.wdURL = a.wdLastURL
-	a.wdUser = a.wdLastUser
-	a.webdavIntF = a.wdLastIntF
-	a.webdavMaxF = a.wdLastMaxF
-	a.wdPassSet = a.wdLastPassSet
-	a.webdavPass = ""
+	wdLastURL, wdLastUser := a.wdLastURL, a.wdLastUser
+	wdLastIntF, wdLastMaxF := a.wdLastIntF, a.wdLastMaxF
+	wdLastPassSet := a.wdLastPassSet
+	a.wdPassSet = wdLastPassSet
 	a.drafts = map[string]*portDraft{}
-	a.portConfigOpen = ""
-	a.portAliasOpen = ""
-	a.histEditID = ""
 	a.mu.Unlock()
+	setSig(a.wdURLSig, wdLastURL)
+	setSig(a.wdUserSig, wdLastUser)
+	setSig(a.webdavIntFSig, wdLastIntF)
+	setSig(a.webdavMaxFSig, wdLastMaxF)
+	setSig(a.webdavPassSig, "")
+	setSig(a.portConfigOpenSig, "")
+	setSig(a.portAliasOpenSig, "")
+	setSig(a.histEditIDSig, "")
 }
 
 // cancelSettings closes the panel and drops un-saved staging edits.
 func (a *nativeApp) cancelSettings() {
-	a.mu.Lock()
-	a.settingsOpen = false
-	a.mu.Unlock()
+	setSig(a.settingsOpenSig, false)
 	a.reloadPanelStaging()
 	a.invalidate()
 }
 
-func versionString() string { return version.Get() }
+// guiVersion is the short version string shown in the UI, computed
+// once: "<version>-<short commit>". It prefers the commit injected
+// via -ldflags (release builds); a plain source build has none
+// injected, so it falls back to the vcs.revision stamped by `go
+// build` from a checkout — without the fallback every branch build
+// would read the default "v1.0.0" and be indistinguishable. A dirty
+// tree appends "-dirty".
+var guiVersion = displayVersion()
+
+func versionString() string { return guiVersion }
+
+// displayVersion builds the short "<version>-<short commit>" string.
+func displayVersion() string {
+	commit := version.GitCommit
+	dirty := false
+	if commit == "" || commit == "none" {
+		if bi, ok := debug.ReadBuildInfo(); ok {
+			commit, dirty = vcsCommit(bi.Settings)
+		}
+	}
+	if len(commit) > 7 {
+		commit = commit[:7]
+	}
+	if commit == "" || commit == "none" {
+		return version.Get()
+	}
+	if dirty {
+		return version.Get() + "-" + commit + "-dirty"
+	}
+	return version.Get() + "-" + commit
+}
+
+// vcsCommit extracts the stamped revision and dirty flag from build
+// settings (see displayVersion).
+func vcsCommit(settings []debug.BuildSetting) (string, bool) {
+	rev, modified := "", false
+	for _, s := range settings {
+		switch s.Key {
+		case "vcs.revision":
+			rev = s.Value
+		case "vcs.modified":
+			modified = s.Value == "true"
+		}
+	}
+	return rev, modified
+}
 
 // --- shutdown --------------------------------------------------------
 
@@ -2298,10 +2864,6 @@ func (a *nativeApp) startBreathing() {
 
 func (a *nativeApp) shutdown() {
 	a.shutOnce.Do(func() {
-		if a.sniTray != nil {
-			a.sniTray.stop()
-			a.sniTray = nil
-		}
 		if a.breathStop != nil {
 			close(a.breathStop)
 		}

@@ -6,6 +6,7 @@ import (
 	"errors"
 
 	"github.com/egoist/mygo/plugins/terminal"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"net/http"
 	"net/http/httptest"
@@ -63,12 +64,12 @@ func TestHistoryMatches(t *testing.T) {
 
 func TestDraftFromInfoDefaults(t *testing.T) {
 	d := draftFromInfo(PortInfo{ID: "ttyUSB0"})
-	if d.baud != "115200" || d.databits != "8" || d.stopbit != "1" || d.parity != "N" {
-		t.Errorf("defaults = %+v, want 115200/8/1/N", d)
+	if d.baud.Peek() != "115200" || d.databits.Peek() != "8" || d.stopbit.Peek() != "1" || d.parity.Peek() != "N" {
+		t.Errorf("defaults = %q/%q/%q/%q, want 115200/8/1/N", d.baud.Peek(), d.databits.Peek(), d.stopbit.Peek(), d.parity.Peek())
 	}
 	d = draftFromInfo(PortInfo{Baudrate: 9600, Databits: 7, Stopbit: 2, Parity: "E", Alias: "sensor"})
-	if d.baud != "9600" || d.databits != "7" || d.stopbit != "2" || d.parity != "E" || d.alias != "sensor" {
-		t.Errorf("from info = %+v", d)
+	if d.baud.Peek() != "9600" || d.databits.Peek() != "7" || d.stopbit.Peek() != "2" || d.parity.Peek() != "E" || d.alias.Peek() != "sensor" {
+		t.Errorf("from info = %q/%q/%q/%q/%q", d.baud.Peek(), d.databits.Peek(), d.stopbit.Peek(), d.parity.Peek(), d.alias.Peek())
 	}
 }
 
@@ -78,7 +79,7 @@ func TestConfigFromDraft(t *testing.T) {
 		t.Errorf("nil draft = %d/%d/%v/%s", baud, data, stop, parity)
 	}
 	baud, data, stop, parity = configFromDraft(
-		&portDraft{baud: "57600", databits: "7", stopbit: "2", parity: "O"},
+		&portDraft{baud: ui.NewSignal("57600"), databits: ui.NewSignal("7"), stopbit: ui.NewSignal("2"), parity: ui.NewSignal("O")},
 		PortInfo{Baudrate: 9600},
 	)
 	if baud != 57600 || data != 7 || stop != 2 || parity != "O" {
@@ -86,7 +87,7 @@ func TestConfigFromDraft(t *testing.T) {
 	}
 	// Invalid draft values fall back to the reported config.
 	baud, data, stop, parity = configFromDraft(
-		&portDraft{baud: "junk", databits: "0", stopbit: "x", parity: ""},
+		&portDraft{baud: ui.NewSignal("junk"), databits: ui.NewSignal("0"), stopbit: ui.NewSignal("x"), parity: ui.NewSignal("")},
 		PortInfo{Baudrate: 19200, Databits: 8, Stopbit: 1, Parity: "E"},
 	)
 	if baud != 19200 || data != 8 || stop != 1 || parity != "E" {
@@ -140,34 +141,34 @@ func TestNavigateCmdHistory(t *testing.T) {
 			{ID: "2", Command: "older"},
 			{ID: "3", Command: "oldest"},
 		},
-		cmdHistIdx: -1,
 		histNavIdx: -1,
 	}
+	app.ensureSignals()
 	// Dropdown navigation fills the input live and wraps.
-	app.cmdList = []string{"m1", "m2"}
-	if got := app.navigateDropdown(1); got != "m1" || app.cmdHistIdx != 0 || app.cmdInput != "m1" {
-		t.Fatalf("down into matches: got = %q idx = %d input = %q, want m1/0/m1", got, app.cmdHistIdx, app.cmdInput)
+	setSig(app.cmdListSig, []string{"m1", "m2"})
+	if got := app.navigateDropdown(1); got != "m1" || peekSig(app.cmdHistIdxSig) != 0 || peekSig(app.cmdInputSig) != "m1" {
+		t.Fatalf("down into matches: got = %q idx = %d input = %q, want m1/0/m1", got, peekSig(app.cmdHistIdxSig), peekSig(app.cmdInputSig))
 	}
 	app.navigateDropdown(1)
 	app.navigateDropdown(1)
-	if app.cmdHistIdx != 0 || app.cmdInput != "m1" {
-		t.Fatalf("matches wrap: idx = %d input = %q, want 0/m1", app.cmdHistIdx, app.cmdInput)
+	if peekSig(app.cmdHistIdxSig) != 0 || peekSig(app.cmdInputSig) != "m1" {
+		t.Fatalf("matches wrap: idx = %d input = %q, want 0/m1", peekSig(app.cmdHistIdxSig), peekSig(app.cmdInputSig))
 	}
 	// Full history, no dropdown.
-	app.cmdList = nil
-	app.cmdHistIdx = -1
+	setSig(app.cmdListSig, nil)
+	setSig(app.cmdHistIdxSig, -1)
 	app.navigateCmdHistory(-1)
-	if app.cmdInput != "newest" || app.histNavIdx != 0 {
-		t.Fatalf("up in full history: input = %q idx = %d", app.cmdInput, app.histNavIdx)
+	if peekSig(app.cmdInputSig) != "newest" || app.histNavIdx != 0 {
+		t.Fatalf("up in full history: input = %q idx = %d", peekSig(app.cmdInputSig), app.histNavIdx)
 	}
 	app.navigateCmdHistory(-1)
-	if app.cmdInput != "older" {
-		t.Fatalf("up again: input = %q, want older", app.cmdInput)
+	if peekSig(app.cmdInputSig) != "older" {
+		t.Fatalf("up again: input = %q, want older", peekSig(app.cmdInputSig))
 	}
 	app.navigateCmdHistory(1)
 	app.navigateCmdHistory(1)
-	if app.cmdInput != "" || app.histNavIdx != -1 {
-		t.Fatalf("down past newest: input = %q idx = %d", app.cmdInput, app.histNavIdx)
+	if peekSig(app.cmdInputSig) != "" || app.histNavIdx != -1 {
+		t.Fatalf("down past newest: input = %q idx = %d", peekSig(app.cmdInputSig), app.histNavIdx)
 	}
 }
 
@@ -211,19 +212,19 @@ func TestViewRendersHeadless(t *testing.T) {
 		ports: map[string]PortInfo{
 			"ttyUSB0": {ID: "ttyUSB0", Status: "connected", Connected: true, Alias: "sensor", Baudrate: 115200, Databits: 8, Stopbit: 1, Parity: "N", Description: "USB Serial"},
 		},
-		portIDs:      []string{"ttyUSB0"},
-		selected:     "ttyUSB0",
-		terms:        map[string]*termSession{"ttyUSB0": {term: term, conn: conn}},
-		settings:     defaultSettings(),
-		panelSection: "",
-		status:       "服务连接成功",
+		portIDs:  []string{"ttyUSB0"},
+		selected: "ttyUSB0",
+		terms:    map[string]*termSession{"ttyUSB0": {term: term, conn: conn}},
+		settings: defaultSettings(),
+		status:   "服务连接成功",
 		history: []HistoryEntry{
 			{ID: "h1", Command: "AT+VERSION"},
 			{ID: "h2", Command: "STATUS?"},
 		},
 		drafts: map[string]*portDraft{},
 	}
-	tt := ui.NewTester(func(c *ui.Context) { app.render(c) }, 1200, 750)
+	app.ensureSignals()
+	tt := ui.NewTester(func() { app.render() }, 1200, 750)
 	tt.Frame()
 	// Slim toolbar: each port is one pill tab holding the name
 	// and the short config (baudrate only) — the full detail
@@ -267,7 +268,7 @@ func TestViewRendersHeadless(t *testing.T) {
 	// Settings panel, all four sections: numbered sections and
 	// titles, the appearance section's own Save button — and NO
 	// panel-wide footer bar anymore (no "取消" anywhere).
-	app.settingsOpen = true
+	setSig(app.settingsOpenSig, true)
 	tt.Frame()
 	for _, want := range []string{"Settings", "01 · 端口", "端口与连接", "02 · 历史", "命令历史", "03 · 同步", "WebDAV 同步", "04 · 外观", "外观与终端行为", "保存"} {
 		if !tt.HasText(want) {
@@ -282,7 +283,7 @@ func TestViewRendersHeadless(t *testing.T) {
 	}
 	// Category filter: history only — ports section gone, but
 	// the command bar still shows the port label.
-	app.panelSection = settingsTabHistory
+	setSig(app.panelSectionSig, settingsTabHistory)
 	tt.Frame()
 	if !tt.HasText("AT+VERSION") {
 		t.Errorf("filtered panel missing history entry; texts = %v", tt.Texts())
@@ -291,8 +292,8 @@ func TestViewRendersHeadless(t *testing.T) {
 		t.Errorf("filtered panel should hide other sections; texts = %v", tt.Texts())
 	}
 	// Search filter: "波特率" matches only the ports section.
-	app.panelSection = ""
-	app.panelSearch = "波特率"
+	setSig(app.panelSectionSig, "")
+	setSig(app.panelSearchSig, "波特率")
 	tt.Frame()
 	if !tt.HasText("端口与连接") {
 		t.Errorf("search should keep the ports section; texts = %v", tt.Texts())
@@ -300,19 +301,24 @@ func TestViewRendersHeadless(t *testing.T) {
 	if tt.HasText("命令历史") {
 		t.Errorf("search should hide non-matching sections; texts = %v", tt.Texts())
 	}
-	app.panelSearch = "zzzz-no-match"
+	setSig(app.panelSearchSig, "zzzz-no-match")
 	tt.Frame()
 	if !tt.HasText("没有匹配的设置") {
 		t.Errorf("empty search should say so; texts = %v", tt.Texts())
 	}
-	app.panelSearch = ""
-	app.settingsOpen = false
+	setSig(app.panelSearchSig, "")
+	setSig(app.settingsOpenSig, false)
 	// Empty state: no ports at all.
 	app.ports = map[string]PortInfo{}
 	app.portIDs = nil
+	app.ensureSignals()
 	tt.Frame()
 	if !tt.HasText("暂无可用的终端端口") {
 		t.Errorf("empty state missing; texts = %v", tt.Texts())
+	}
+
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Errorf("untracked reads: %v", u)
 	}
 }
 
@@ -371,13 +377,14 @@ func TestFrameFormat(t *testing.T) {
 // to test, and terminals carry no OnScroll callback anymore.)
 func TestTerminalKeyHandled(t *testing.T) {
 	app := &nativeApp{}
+	app.ensureSignals()
 	if !app.terminalKeyHandled("ttyUSB0", ui.Ctrl, ui.KeyS) {
 		t.Error("Ctrl+S must be handled (save output)")
 	}
 	if !app.terminalKeyHandled("ttyUSB0", ui.Ctrl, ui.KeyComma) {
 		t.Error("Ctrl+, must be handled (open settings)")
 	}
-	if !app.settingsOpen {
+	if !peekSig(app.settingsOpenSig) {
 		t.Error("Ctrl+, must open the settings panel")
 	}
 	for _, tc := range []struct {
@@ -497,17 +504,23 @@ func TestCopyOnSelectLiveToggle(t *testing.T) {
 		settings: defaultSettings(),
 		status:   "服务连接成功",
 		drafts:   map[string]*portDraft{},
-		// Staging mirrors settings, as newNativeApp sets it.
-		setScrollF:      10000,
-		setFontSizeF:    14,
-		setTermTheme:    "dark",
-		setCopyOnSelect: true,
 	}
+	// Staging mirrors settings, as newNativeApp sets it.
+	app.ensureSignals()
+	setSig(app.setScrollFSig, float64(10000))
+	setSig(app.setFontSizeFSig, float64(14))
+	setSig(app.setTermThemeSig, "dark")
+	setSig(app.setCopyOnSelectSig, true)
 	sess := app.ensureTerm("ttyUSB0")
 	if sess == nil {
 		t.Fatal("ensureTerm returned nil")
 	}
 	defer sess.term.Close()
+	// ensureTerm runs after the sync above, so re-sync: the
+	// render's mirrors must list the new terminal, or the
+	// view shows "未选择串口" and the right-click below hits
+	// no terminal. (Render no longer syncs at mount.)
+	app.ensureSignals()
 	// Redirect HOME only for the save below, so the settings
 	// file lands in a temp dir instead of the real one.
 	t.Setenv("HOME", t.TempDir())
@@ -515,12 +528,12 @@ func TestCopyOnSelectLiveToggle(t *testing.T) {
 	if got := sess.term.Text(); !strings.Contains(got, "HELLOSELECT") {
 		t.Fatalf("fed text not on screen: %q", got)
 	}
-	tt := ui.NewTester(func(c *ui.Context) { app.render(c) }, 1200, 750)
+	tt := ui.NewTester(func() { app.render() }, 1200, 750)
 	tt.Frame()
 	selectAll := func() {
 		t.Helper()
 		// Mid-window is inside the terminal view.
-		tt.RightClickAt(600, 400)
+		tt.RightClickAt(ui.Point{X: 600, Y: 400})
 		found := false
 		for _, item := range tt.Menu() {
 			if item == "Select All" {
@@ -542,7 +555,7 @@ func TestCopyOnSelectLiveToggle(t *testing.T) {
 
 	// Flip the switch off through the appearance section's own
 	// save: the live terminal must stop copying at once.
-	app.setCopyOnSelect = false
+	setSig(app.setCopyOnSelectSig, false)
 	app.applyAppearanceSettings()
 	if app.settings.CopyOnSelect {
 		t.Error("applyAppearanceSettings must copy the switch off into settings")
@@ -552,24 +565,29 @@ func TestCopyOnSelectLiveToggle(t *testing.T) {
 	if got := tt.Clipboard(); got != "" {
 		t.Errorf("Select All with copy-on-select off copied %q, want empty", got)
 	}
+
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Errorf("untracked reads: %v", u)
+	}
 }
 
 // TestCopyOnSelectToggleRendered renders the appearance section
 // headlessly and checks the switch is actually in the panel.
 func TestCopyOnSelectToggleRendered(t *testing.T) {
 	app := &nativeApp{
-		settings:     defaultSettings(),
-		settingsOpen: true,
-		panelSection: settingsTabAppearance,
-		status:       "服务连接成功",
-		drafts:       map[string]*portDraft{},
-		// Staging mirrors settings, as newNativeApp sets it.
-		setScrollF:      10000,
-		setFontSizeF:    14,
-		setTermTheme:    "dark",
-		setCopyOnSelect: true,
+		settings: defaultSettings(),
+		status:   "服务连接成功",
+		drafts:   map[string]*portDraft{},
 	}
-	tt := ui.NewTester(func(c *ui.Context) { app.render(c) }, 1200, 750)
+	// Staging mirrors settings, as newNativeApp sets it.
+	app.ensureSignals()
+	setSig(app.setScrollFSig, float64(10000))
+	setSig(app.setFontSizeFSig, float64(14))
+	setSig(app.setTermThemeSig, "dark")
+	setSig(app.setCopyOnSelectSig, true)
+	setSig(app.settingsOpenSig, true)
+	setSig(app.panelSectionSig, settingsTabAppearance)
+	tt := ui.NewTester(func() { app.render() }, 1200, 750)
 	tt.Frame()
 	if !tt.HasText("选中即复制") {
 		t.Errorf("appearance section must show the copy-on-select switch, texts = %v", tt.Texts())
@@ -577,6 +595,12 @@ func TestCopyOnSelectToggleRendered(t *testing.T) {
 	if !tt.HasText("松开鼠标即把选中文字复制到剪贴板") {
 		t.Errorf("copy-on-select switch needs its description, texts = %v", tt.Texts())
 	}
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Errorf("untracked reads: %v", u)
+	}
+	// No OwnedWrites assertion: render() calls ensureSignals() /
+	// syncSignals(), which writes the view signals in the view body,
+	// so OwnedWrites is non-empty by design (see report).
 }
 
 func TestRexPalette(t *testing.T) {
@@ -624,8 +648,8 @@ func TestSettingsSections(t *testing.T) {
 		}
 	}
 	// Default filter shows all sections.
-	if app := newNativeApp(nil); app.panelSection != "" {
-		t.Errorf("default panel filter = %q, want empty (all)", app.panelSection)
+	if app := newNativeApp(nil); peekSig(app.panelSectionSig) != "" {
+		t.Errorf("default panel filter = %q, want empty (all)", peekSig(app.panelSectionSig))
 	}
 }
 
@@ -687,17 +711,17 @@ func TestStatusDotColor(t *testing.T) {
 	// must not hide among idle UI.
 	cases := []struct {
 		info PortInfo
-		want string
+		want style.Color
 	}{
-		{PortInfo{Connected: true}, darkPalette.success},
-		{PortInfo{Status: "connecting"}, darkPalette.warning},
-		{PortInfo{Status: "error"}, darkPalette.danger},
-		{PortInfo{Status: "disconnected"}, darkPalette.danger},
-		{PortInfo{}, darkPalette.danger},
+		{PortInfo{Connected: true}, style.Palette.Success},
+		{PortInfo{Status: "connecting"}, style.Palette.Warning},
+		{PortInfo{Status: "error"}, style.Palette.Danger},
+		{PortInfo{Status: "disconnected"}, style.Palette.Danger},
+		{PortInfo{}, style.Palette.Danger},
 	}
 	for _, tc := range cases {
-		if got := statusColor(darkPalette, tc.info); got != tc.want {
-			t.Errorf("statusColor(%+v) = %q, want %q", tc.info, got, tc.want)
+		if got := statusColor(tc.info); got != tc.want {
+			t.Errorf("statusColor(%+v) = %v, want %v", tc.info, got, tc.want)
 		}
 	}
 }
@@ -709,21 +733,22 @@ func TestPillConnectButton(t *testing.T) {
 	// connect while one is in flight).
 	cases := []struct {
 		info         PortInfo
-		wantColor    string
+		wantColor    style.Color
 		wantTip      string
 		wantAction   string
 		wantDisabled bool
 	}{
-		{PortInfo{Connected: true}, darkPalette.success, "断开", "disconnect", false},
-		{PortInfo{Status: "disconnected"}, darkPalette.muted, "连接", "connect", false},
-		{PortInfo{Status: "connecting"}, darkPalette.warning, "连接中", "", true},
-		{PortInfo{Status: "error"}, darkPalette.danger, "连接", "connect", false},
-		{PortInfo{}, darkPalette.muted, "连接", "connect", false},
+		{PortInfo{Connected: true}, style.Palette.Success, "断开", "disconnect", false},
+		{PortInfo{Status: "disconnected"}, style.Palette.TextMuted, "连接", "connect", false},
+		{PortInfo{Status: "connecting"}, style.Palette.Warning, "连接中", "", true},
+		{PortInfo{Status: "error"}, style.Palette.Danger, "连接", "connect", false},
+		{PortInfo{}, style.Palette.TextMuted, "连接", "connect", false},
+		{PortInfo{Gone: true}, style.Palette.TextMuted, "硬件已拔出", "", true},
 	}
 	for _, tc := range cases {
-		color, tip, action, disabled := pillConnectButton(darkPalette, tc.info)
+		color, tip, action, disabled := pillConnectButton(tc.info)
 		if color != tc.wantColor || tip != tc.wantTip || action != tc.wantAction || disabled != tc.wantDisabled {
-			t.Errorf("pillConnectButton(%+v) = (%q, %q, %q, %v), want (%q, %q, %q, %v)",
+			t.Errorf("pillConnectButton(%+v) = (%v, %q, %q, %v), want (%v, %q, %q, %v)",
 				tc.info, color, tip, action, disabled, tc.wantColor, tc.wantTip, tc.wantAction, tc.wantDisabled)
 		}
 	}
@@ -736,20 +761,20 @@ func TestPillRecordButton(t *testing.T) {
 	cases := []struct {
 		info         PortInfo
 		recording    bool
-		wantColor    string
+		wantColor    style.Color
 		wantTip      string
 		wantDisabled bool
 	}{
-		{PortInfo{Connected: true}, true, darkPalette.warning, "停止记录", false},
-		{PortInfo{Connected: true}, false, darkPalette.muted, "开始记录", false},
-		{PortInfo{Status: "disconnected"}, false, darkPalette.dim, "记录", true},
-		{PortInfo{Status: "connecting"}, false, darkPalette.dim, "记录", true},
-		{PortInfo{Status: "error"}, false, darkPalette.dim, "记录", true},
+		{PortInfo{Connected: true}, true, style.Palette.Warning, "停止记录", false},
+		{PortInfo{Connected: true}, false, style.Palette.TextMuted, "开始记录", false},
+		{PortInfo{Status: "disconnected"}, false, colorDim, "记录", true},
+		{PortInfo{Status: "connecting"}, false, colorDim, "记录", true},
+		{PortInfo{Status: "error"}, false, colorDim, "记录", true},
 	}
 	for _, tc := range cases {
-		color, tip, disabled := pillRecordButton(darkPalette, tc.info, tc.recording)
+		color, tip, disabled := pillRecordButton(tc.info, tc.recording)
 		if color != tc.wantColor || tip != tc.wantTip || disabled != tc.wantDisabled {
-			t.Errorf("pillRecordButton(%+v, %v) = (%q, %q, %v), want (%q, %q, %v)",
+			t.Errorf("pillRecordButton(%+v, %v) = (%v, %q, %v), want (%v, %q, %v)",
 				tc.info, tc.recording, color, tip, disabled, tc.wantColor, tc.wantTip, tc.wantDisabled)
 		}
 	}
@@ -757,20 +782,21 @@ func TestPillRecordButton(t *testing.T) {
 
 func TestSettingsPanelState(t *testing.T) {
 	app := &nativeApp{settings: defaultSettings()}
-	if app.settingsOpen {
+	app.ensureSignals()
+	if peekSig(app.settingsOpenSig) {
 		t.Error("settings panel should start closed")
 	}
 	app.openSettings()
-	if !app.settingsOpen {
+	if !peekSig(app.settingsOpenSig) {
 		t.Error("openSettings should open the panel")
 	}
 	app.cancelSettings()
-	if app.settingsOpen {
+	if peekSig(app.settingsOpenSig) {
 		t.Error("cancelSettings should close the panel")
 	}
 	app.openSettingsSection(settingsTabSync)
-	if !app.settingsOpen || app.panelSection != settingsTabSync {
-		t.Errorf("openSettingsSection should open filtered to sync, got open=%v filter=%q", app.settingsOpen, app.panelSection)
+	if !peekSig(app.settingsOpenSig) || peekSig(app.panelSectionSig) != settingsTabSync {
+		t.Errorf("openSettingsSection should open filtered to sync, got open=%v filter=%q", peekSig(app.settingsOpenSig), peekSig(app.panelSectionSig))
 	}
 }
 
@@ -781,33 +807,34 @@ func TestSettingsPanelState(t *testing.T) {
 // into a later open.
 func TestReloadPanelStaging(t *testing.T) {
 	app := &nativeApp{
-		settings:       defaultSettings(),
-		setScrollF:     999,
-		setFontSizeF:   99,
-		wdURL:          "edited",
-		wdLastURL:      "saved",
-		wdUser:         "edited",
-		wdLastUser:     "saved",
-		webdavIntF:     7,
-		wdLastIntF:     60,
-		drafts:         map[string]*portDraft{"ttyUSB0": {alias: "edited"}},
-		portConfigOpen: "ttyUSB0",
-		portAliasOpen:  "ttyUSB0",
-		histEditID:     "h1",
-		histEditText:   "edited",
+		settings:   defaultSettings(),
+		wdLastURL:  "saved",
+		wdLastUser: "saved",
+		wdLastIntF: 60,
+		drafts:     map[string]*portDraft{"ttyUSB0": {alias: ui.NewSignal("edited")}},
 	}
+	app.ensureSignals()
+	setSig(app.setScrollFSig, float64(999))
+	setSig(app.setFontSizeFSig, float64(99))
+	setSig(app.wdURLSig, "edited")
+	setSig(app.wdUserSig, "edited")
+	setSig(app.webdavIntFSig, float64(7))
+	setSig(app.portConfigOpenSig, "ttyUSB0")
+	setSig(app.portAliasOpenSig, "ttyUSB0")
+	setSig(app.histEditIDSig, "h1")
+	setSig(app.histEditTextSig, "edited")
 	app.reloadPanelStaging()
-	if app.setScrollF != float64(app.settings.Scrollback) || app.setFontSizeF != float64(app.settings.FontSize) {
-		t.Errorf("appearance staging not reloaded: scroll=%v size=%v", app.setScrollF, app.setFontSizeF)
+	if peekSig(app.setScrollFSig) != float64(app.settings.Scrollback) || peekSig(app.setFontSizeFSig) != float64(app.settings.FontSize) {
+		t.Errorf("appearance staging not reloaded: scroll=%v size=%v", peekSig(app.setScrollFSig), peekSig(app.setFontSizeFSig))
 	}
-	if app.wdURL != "saved" || app.wdUser != "saved" || app.webdavIntF != 60 {
-		t.Errorf("webdav staging not reloaded: url=%q user=%q int=%v", app.wdURL, app.wdUser, app.webdavIntF)
+	if peekSig(app.wdURLSig) != "saved" || peekSig(app.wdUserSig) != "saved" || peekSig(app.webdavIntFSig) != 60 {
+		t.Errorf("webdav staging not reloaded: url=%q user=%q int=%v", peekSig(app.wdURLSig), peekSig(app.wdUserSig), peekSig(app.webdavIntFSig))
 	}
-	if len(app.drafts) != 0 || app.portConfigOpen != "" || app.portAliasOpen != "" {
-		t.Errorf("port drafts/expansion not reset: drafts=%v cfg=%q alias=%q", app.drafts, app.portConfigOpen, app.portAliasOpen)
+	if len(app.drafts) != 0 || peekSig(app.portConfigOpenSig) != "" || peekSig(app.portAliasOpenSig) != "" {
+		t.Errorf("port drafts/expansion not reset: drafts=%v cfg=%q alias=%q", app.drafts, peekSig(app.portConfigOpenSig), peekSig(app.portAliasOpenSig))
 	}
-	if app.histEditID != "" {
-		t.Errorf("inline history edit not cleared: %q", app.histEditID)
+	if peekSig(app.histEditIDSig) != "" {
+		t.Errorf("inline history edit not cleared: %q", peekSig(app.histEditIDSig))
 	}
 }
 
@@ -816,18 +843,19 @@ func TestReloadPanelStaging(t *testing.T) {
 // with no client keeps the row open (nothing was sent).
 func TestInlineHistoryEditState(t *testing.T) {
 	app := &nativeApp{}
+	app.ensureSignals()
 	app.startInlineHistoryEdit("h1", "AT+VERSION")
-	if app.histEditID != "h1" || app.histEditText != "AT+VERSION" {
-		t.Errorf("start edit = %q %q", app.histEditID, app.histEditText)
+	if peekSig(app.histEditIDSig) != "h1" || peekSig(app.histEditTextSig) != "AT+VERSION" {
+		t.Errorf("start edit = %q %q", peekSig(app.histEditIDSig), peekSig(app.histEditTextSig))
 	}
 	app.cancelInlineHistoryEdit()
-	if app.histEditID != "" {
-		t.Errorf("cancel edit should clear id, got %q", app.histEditID)
+	if peekSig(app.histEditIDSig) != "" {
+		t.Errorf("cancel edit should clear id, got %q", peekSig(app.histEditIDSig))
 	}
 	app.startInlineHistoryEdit("h1", "AT+VERSION")
 	app.saveInlineHistoryEdit() // no client: early return, row stays
-	if app.histEditID != "h1" {
-		t.Errorf("save with no client should keep the row open, got %q", app.histEditID)
+	if peekSig(app.histEditIDSig) != "h1" {
+		t.Errorf("save with no client should keep the row open, got %q", peekSig(app.histEditIDSig))
 	}
 }
 
@@ -863,10 +891,10 @@ func TestCmdBarDropdownFlow(t *testing.T) {
 			{ID: "h3", Command: "STATUS?"},
 		},
 		drafts:     map[string]*portDraft{},
-		cmdHistIdx: -1,
 		histNavIdx: -1,
 	}
-	tt := ui.NewTester(func(c *ui.Context) { app.render(c) }, 1200, 750)
+	app.ensureSignals()
+	tt := ui.NewTester(func() { app.render() }, 1200, 750)
 	tt.Frame()
 	// Focus the command input by clicking the middle of its row:
 	// Find returns the Send button's TEXT box, so a point just
@@ -875,12 +903,12 @@ func TestCmdBarDropdownFlow(t *testing.T) {
 	if !ok {
 		t.Fatalf("send button not found; texts = %v", tt.Texts())
 	}
-	tt.ClickAt(600, sendRect.Y+sendRect.H/2)
+	tt.ClickAt(ui.Point{X: 600, Y: sendRect.Y + sendRect.H/2})
 	tt.Frame()
 	tt.Type("AT")
 	tt.Frame()
-	if app.cmdInput != "AT" {
-		t.Fatalf("typing did not reach the input (focus lost?): input = %q", app.cmdInput)
+	if peekSig(app.cmdInputSig) != "AT" {
+		t.Fatalf("typing did not reach the input (focus lost?): input = %q", peekSig(app.cmdInputSig))
 	}
 	if !tt.HasText("AT+VERSION") || !tt.HasText("AT+RESET") {
 		t.Fatalf("dropdown should show matches; texts = %v", tt.Texts())
@@ -890,64 +918,64 @@ func TestCmdBarDropdownFlow(t *testing.T) {
 	// too, so the first match is "STATUS?", then "AT+RESET".
 	tt.Key(0, ui.KeyDown)
 	tt.Frame()
-	if app.cmdHistIdx != 0 {
-		t.Fatalf("down should select index 0, got %d", app.cmdHistIdx)
+	if peekSig(app.cmdHistIdxSig) != 0 {
+		t.Fatalf("down should select index 0, got %d", peekSig(app.cmdHistIdxSig))
 	}
-	if app.cmdInput != "STATUS?" {
-		t.Fatalf("down should fill the input live, got %q, want STATUS?", app.cmdInput)
+	if peekSig(app.cmdInputSig) != "STATUS?" {
+		t.Fatalf("down should fill the input live, got %q, want STATUS?", peekSig(app.cmdInputSig))
 	}
 	tt.Key(0, ui.KeyDown)
 	tt.Frame()
-	if app.cmdHistIdx != 1 || app.cmdInput != "AT+RESET" {
-		t.Fatalf("second down: idx = %d input = %q, want 1/AT+RESET", app.cmdHistIdx, app.cmdInput)
+	if peekSig(app.cmdHistIdxSig) != 1 || peekSig(app.cmdInputSig) != "AT+RESET" {
+		t.Fatalf("second down: idx = %d input = %q, want 1/AT+RESET", peekSig(app.cmdHistIdxSig), peekSig(app.cmdInputSig))
 	}
 	tt.Key(0, ui.KeyEnter)
 	tt.Frame()
-	if app.cmdHistIdx != -1 || !app.cmdHistHide {
-		t.Fatalf("enter send should clear selection and hide, idx=%d hide=%v", app.cmdHistIdx, app.cmdHistHide)
+	if peekSig(app.cmdHistIdxSig) != -1 || !peekSig(app.cmdHistHideSig) {
+		t.Fatalf("enter send should clear selection and hide, idx=%d hide=%v", peekSig(app.cmdHistIdxSig), peekSig(app.cmdHistHideSig))
 	}
-	if app.cmdInput != "" {
-		t.Fatalf("enter send must clear the input, got %q", app.cmdInput)
+	if peekSig(app.cmdInputSig) != "" {
+		t.Fatalf("enter send must clear the input, got %q", peekSig(app.cmdInputSig))
 	}
 	// Enter moved the focus to the terminal: typing now reaches
 	// the device (the fake sender), not the input.
 	tt.Type("AT")
 	tt.Frame()
-	if app.cmdInput != "" {
-		t.Fatalf("typing after enter should not reach the input, got %q", app.cmdInput)
+	if peekSig(app.cmdInputSig) != "" {
+		t.Fatalf("typing after enter should not reach the input, got %q", peekSig(app.cmdInputSig))
 	}
 	waitFakeWrites(t, fake, "AT")
 	// Clicking the input row brings the focus back; typing again
 	// re-opens the dropdown.
-	tt.ClickAt(600, sendRect.Y+sendRect.H/2)
+	tt.ClickAt(ui.Point{X: 600, Y: sendRect.Y + sendRect.H/2})
 	tt.Frame()
 	tt.Type("AT")
 	tt.Frame()
-	if app.cmdHistHide {
+	if peekSig(app.cmdHistHideSig) {
 		t.Error("typing should clear the dropdown hide flag")
 	}
-	if app.cmdInput != "AT" {
-		t.Fatalf("input after retype = %q, want AT (focus lost?)", app.cmdInput)
+	if peekSig(app.cmdInputSig) != "AT" {
+		t.Fatalf("input after retype = %q, want AT (focus lost?)", peekSig(app.cmdInputSig))
 	}
 	if !tt.HasText("AT+VERSION") {
 		t.Fatalf("retyped query should show matches again; texts = %v", tt.Texts())
 	}
 	// Esc closes only the dropdown; the next keystroke still
 	// lands in the input.
-	app.cmdInput = "AT"
+	setSig(app.cmdInputSig, "AT")
 	tt.Frame()
-	if app.cmdHistHide {
-		t.Fatalf("input change should clear hide, hide=%v", app.cmdHistHide)
+	if peekSig(app.cmdHistHideSig) {
+		t.Fatalf("input change should clear hide, hide=%v", peekSig(app.cmdHistHideSig))
 	}
 	tt.Key(0, ui.KeyEscape)
 	tt.Frame()
-	if !app.cmdHistHide || app.cmdHistIdx != -1 {
-		t.Fatalf("esc should hide and clear selection, hide=%v idx=%d", app.cmdHistHide, app.cmdHistIdx)
+	if !peekSig(app.cmdHistHideSig) || peekSig(app.cmdHistIdxSig) != -1 {
+		t.Fatalf("esc should hide and clear selection, hide=%v idx=%d", peekSig(app.cmdHistHideSig), peekSig(app.cmdHistIdxSig))
 	}
 	tt.Type("Y")
 	tt.Frame()
-	if app.cmdInput != "ATY" {
-		t.Fatalf("input after esc+type = %q, want ATY (focus lost?)", app.cmdInput)
+	if peekSig(app.cmdInputSig) != "ATY" {
+		t.Fatalf("input after esc+type = %q, want ATY (focus lost?)", peekSig(app.cmdInputSig))
 	}
 }
 
@@ -1085,34 +1113,32 @@ func TestNextBreathTarget(t *testing.T) {
 // window redrawing at display refresh rate); every other lamp
 // is its static status color at full opacity.
 func TestLampDotColor(t *testing.T) {
-	p := darkPalette
-	r, g, b := parseHex6(p.success)
 	cases := []struct {
 		name string
 		info PortInfo
 		rec  bool
-		want ui.Color
+		want style.Color
 	}{
-		{"disconnected red static", PortInfo{Status: "disconnected"}, false, p.hex(p.danger)},
-		{"disconnected red static at dim target", PortInfo{Status: "disconnected"}, false, p.hex(p.danger)},
-		{"connecting amber static", PortInfo{Status: "connecting"}, false, p.hex(p.warning)},
-		{"connected green static", PortInfo{Connected: true}, false, p.hex(p.success)},
-		{"connected green static at dim target", PortInfo{Connected: true}, false, p.hex(p.success)},
-		{"error red static", PortInfo{Status: "error"}, false, p.hex(p.danger)},
-		{"unknown red static", PortInfo{}, false, p.hex(p.danger)},
+		{"disconnected red static", PortInfo{Status: "disconnected"}, false, style.Palette.Danger},
+		{"disconnected red static at dim target", PortInfo{Status: "disconnected"}, false, style.Palette.Danger},
+		{"connecting amber static", PortInfo{Status: "connecting"}, false, style.Palette.Warning},
+		{"connected green static", PortInfo{Connected: true}, false, style.Palette.Success},
+		{"connected green static at dim target", PortInfo{Connected: true}, false, style.Palette.Success},
+		{"error red static", PortInfo{Status: "error"}, false, style.Palette.Danger},
+		{"unknown red static", PortInfo{}, false, style.Palette.Danger},
 	}
 	for _, tc := range cases {
 		for _, breath := range []float32{0.45, 1.0} {
-			if got := lampDotColor(p, tc.info, tc.rec, breath); got != tc.want {
-				t.Errorf("%s (breath %v) = %+v, want %+v", tc.name, breath, got, tc.want)
+			if got := lampDotColor(tc.info, tc.rec, breath); got != tc.want {
+				t.Errorf("%s (breath %v) = %v, want %v", tc.name, breath, got, tc.want)
 			}
 		}
 	}
-	if got := lampDotColor(p, PortInfo{Connected: true}, true, 0.45); got != ui.RGBA(r, g, b, 0.45) {
-		t.Errorf("recording dim flash = %+v, want alpha 0.45", got)
+	if got := lampDotColor(PortInfo{Connected: true}, true, 0.45); got != style.Palette.Success.Alpha(0.45) {
+		t.Errorf("recording dim flash = %v, want alpha 0.45", got)
 	}
-	if got := lampDotColor(p, PortInfo{Connected: true}, true, 1.0); got != ui.RGBA(r, g, b, 1.0) {
-		t.Errorf("recording full flash = %+v, want alpha 1.0", got)
+	if got := lampDotColor(PortInfo{Connected: true}, true, 1.0); got != style.Palette.Success.Alpha(1.0) {
+		t.Errorf("recording full flash = %v, want alpha 1.0", got)
 	}
 }
 
@@ -1136,17 +1162,17 @@ func TestNoDeadFeatures(t *testing.T) {
 			"ttyUSB0": {ID: "ttyUSB0", Status: "connected", Connected: true, Alias: "D766", Baudrate: 115200, Databits: 8, Stopbit: 1, Parity: "N", Description: "USB Serial"},
 			"ttyUSB1": {ID: "ttyUSB1", Status: "disconnected", Baudrate: 921600, Databits: 8, Stopbit: 1, Parity: "N"},
 		},
-		portIDs:      []string{"ttyUSB0", "ttyUSB1"},
-		selected:     "ttyUSB0",
-		terms:        map[string]*termSession{"ttyUSB0": {term: term, conn: conn}},
-		settings:     defaultSettings(),
-		settingsOpen: true,
-		panelSection: "",
-		status:       "服务连接成功",
-		history:      []HistoryEntry{{ID: "h1", Command: "AT+VERSION"}},
-		drafts:       map[string]*portDraft{},
+		portIDs:  []string{"ttyUSB0", "ttyUSB1"},
+		selected: "ttyUSB0",
+		terms:    map[string]*termSession{"ttyUSB0": {term: term, conn: conn}},
+		settings: defaultSettings(),
+		status:   "服务连接成功",
+		history:  []HistoryEntry{{ID: "h1", Command: "AT+VERSION"}},
+		drafts:   map[string]*portDraft{},
 	}
-	tt := ui.NewTester(func(c *ui.Context) { app.render(c) }, 1200, 750)
+	app.ensureSignals()
+	setSig(app.settingsOpenSig, true)
+	tt := ui.NewTester(func() { app.render() }, 1200, 750)
 	tt.Frame()
 	for _, want := range []string{"D766", "ttyUSB1", "/dev/ttyUSB0 · 115200 8N1", "/dev/ttyUSB1 · 921600 8N1"} {
 		if !tt.HasText(want) {
@@ -1161,6 +1187,10 @@ func TestNoDeadFeatures(t *testing.T) {
 				t.Errorf("rendered text %q contains deleted feature %q", txt, bad)
 			}
 		}
+	}
+
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Errorf("untracked reads: %v", u)
 	}
 }
 
@@ -1236,10 +1266,11 @@ func TestOpenPortSettings(t *testing.T) {
 		selected: "ttyUSB0",
 		settings: defaultSettings(),
 	}
+	app.ensureSignals()
 	app.openPortSettings("ttyUSB1")
-	if !app.settingsOpen || app.panelSection != settingsTabPorts || app.portConfigOpen != "ttyUSB1" {
+	if !peekSig(app.settingsOpenSig) || peekSig(app.panelSectionSig) != settingsTabPorts || peekSig(app.portConfigOpenSig) != "ttyUSB1" {
 		t.Errorf("openPortSettings = open %v section %q configOpen %q, want true/ports/ttyUSB1",
-			app.settingsOpen, app.panelSection, app.portConfigOpen)
+			peekSig(app.settingsOpenSig), peekSig(app.panelSectionSig), peekSig(app.portConfigOpenSig))
 	}
 	if app.selected != "ttyUSB0" {
 		t.Errorf("openPortSettings switched terminal to %q, want selection untouched", app.selected)
@@ -1590,22 +1621,17 @@ func TestCloseAllRecordingsReportsErrors(t *testing.T) {
 // closes with cancel semantics (un-saved staging dropped).
 func TestToggleSettings(t *testing.T) {
 	app := &nativeApp{settings: defaultSettings()}
-	app.panelSection = settingsTabPorts
+	app.ensureSignals()
+	setSig(app.panelSectionSig, settingsTabPorts)
 	app.toggleSettings()
-	app.mu.Lock()
-	open, section := app.settingsOpen, app.panelSection
-	app.mu.Unlock()
+	open, section := peekSig(app.settingsOpenSig), peekSig(app.panelSectionSig)
 	if !open || section != settingsTabPorts {
 		t.Errorf("closed toggle: open = %v, section = %q, want open with ports kept", open, section)
 	}
-	app.mu.Lock()
-	app.setFontFamily = "NoSuchFont"
-	app.mu.Unlock()
+	setSig(app.setFontFamilySig, "NoSuchFont")
 	app.toggleSettings()
-	app.mu.Lock()
-	open, fam := app.settingsOpen, app.setFontFamily
+	open, fam := peekSig(app.settingsOpenSig), peekSig(app.setFontFamilySig)
 	wantFam := app.settings.FontFamily
-	app.mu.Unlock()
 	if open {
 		t.Errorf("open toggle: panel still open, want it closed")
 	}
@@ -1741,14 +1767,15 @@ func TestStaleStatusReplacement(t *testing.T) {
 // open with the multi-line text intact.
 func TestInlineHistoryEditKeepsNewlines(t *testing.T) {
 	app := &nativeApp{}
+	app.ensureSignals()
 	cmd := "line1\nline2\nline3"
 	app.startInlineHistoryEdit("h1", cmd)
-	if app.histEditID != "h1" || app.histEditText != cmd {
-		t.Fatalf("edit state = (%q, %q), want (h1, %q)", app.histEditID, app.histEditText, cmd)
+	if peekSig(app.histEditIDSig) != "h1" || peekSig(app.histEditTextSig) != cmd {
+		t.Fatalf("edit state = (%q, %q), want (h1, %q)", peekSig(app.histEditIDSig), peekSig(app.histEditTextSig), cmd)
 	}
 	app.saveInlineHistoryEdit() // no client: early return, row stays
-	if app.histEditID != "h1" || app.histEditText != cmd {
-		t.Fatalf("after no-client save = (%q, %q), want (h1, %q)", app.histEditID, app.histEditText, cmd)
+	if peekSig(app.histEditIDSig) != "h1" || peekSig(app.histEditTextSig) != cmd {
+		t.Fatalf("after no-client save = (%q, %q), want (h1, %q)", peekSig(app.histEditIDSig), peekSig(app.histEditTextSig), cmd)
 	}
 }
 
@@ -1785,7 +1812,8 @@ func TestPillClickFocusesTerminal(t *testing.T) {
 		settings: defaultSettings(),
 		drafts:   map[string]*portDraft{},
 	}
-	tt := ui.NewTester(func(c *ui.Context) { app.render(c) }, 1200, 750)
+	app.ensureSignals()
+	tt := ui.NewTester(func() { app.render() }, 1200, 750)
 	tt.Frame()
 	// Click the second pill's alias text: texts are not
 	// interactive, so the click lands on the pill body.
@@ -1793,7 +1821,7 @@ func TestPillClickFocusesTerminal(t *testing.T) {
 	if !ok {
 		t.Fatalf("pill alias not found; texts = %v", tt.Texts())
 	}
-	tt.ClickAt(rect.X+rect.W/2, rect.Y+rect.H/2)
+	tt.ClickAt(rect.Center())
 	tt.Frame()
 	if app.selected != "ttyUSB1" {
 		t.Fatalf("pill click should select ttyUSB1, got %q", app.selected)
@@ -1835,6 +1863,10 @@ func TestPillClickFocusesTerminal(t *testing.T) {
 	fake.mu.Lock()
 	defer fake.mu.Unlock()
 	t.Errorf("typing after pill click should reach ttyUSB1, got calls %v", fake.calls)
+
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Errorf("untracked reads: %v", u)
+	}
 }
 
 func TestSelectAdjacentPort(t *testing.T) {
@@ -1844,7 +1876,9 @@ func TestSelectAdjacentPort(t *testing.T) {
 		for _, id := range ids {
 			terms[id] = &termSession{conn: newPortConn(fake, id)}
 		}
-		return &nativeApp{portIDs: ids, selected: selected, terms: terms}
+		app := &nativeApp{portIDs: ids, selected: selected, terms: terms}
+		app.ensureSignals()
+		return app
 	}
 	app := mk([]string{"a", "b", "c"}, "b")
 	app.selectAdjacentPort(1)
@@ -1854,7 +1888,7 @@ func TestSelectAdjacentPort(t *testing.T) {
 	if !app.termFocusPending {
 		t.Error("switch should request terminal focus")
 	}
-	if !app.cmdHistHide {
+	if !peekSig(app.cmdHistHideSig) {
 		t.Error("switch should hide the command dropdown")
 	}
 	app.selectAdjacentPort(1)
@@ -1899,6 +1933,7 @@ func TestTerminalKeyHandledPortSwitch(t *testing.T) {
 		terms[id] = &termSession{conn: newPortConn(fake, id)}
 	}
 	app := &nativeApp{portIDs: []string{"a", "b", "c"}, selected: "b", terms: terms}
+	app.ensureSignals()
 	if !app.terminalKeyHandled("b", ui.Ctrl|ui.Shift, ui.KeyLeft) {
 		t.Fatal("Ctrl+Shift+Left should be handled")
 	}

@@ -3,18 +3,26 @@
 // only parks the app in the tray: the embedded server, the WS
 // connection and the serial sessions keep running, and bringing the
 // window back goes through the tray menu's "显示主窗口" item — plus,
-// on Linux only, a left-click on the tray icon itself. A real quit
+// on Linux, a left-click on the tray icon itself. A real quit
 // comes through App.Quit (the tray menu's "退出" item), which sets
 // quitting first via OnBeforeQuit so the close handler lets the
 // window actually close and shutdown runs.
 //
-// Two tray backends: Linux uses a self-implemented StatusNotifierItem
-// (see sni_tray_linux.go), because MyGo's Linux tray goes through
+// One tray backend on every platform: mygo.NewTray. MyGo 1.0's
+// Linux backend implements StatusNotifierItem itself (with a
+// com.canonical.dbusmenu menu), so the hand-written SNI tray that
+// used to live in sni_tray_linux.go is gone — it only existed
+// because MyGo 0.7's Linux tray went through
 // libayatana-appindicator, which shows a GTK menu on click and
-// exposes no click signal — the host's left-click Activate call has
-// nowhere to go, so left-clicking the icon does nothing there.
-// macOS/Windows keep the MyGo tray, where OnClick fires, so the
-// icon click path in setupTray below still applies there.
+// exposes no click signal.
+//
+// Click semantics with a menu attached are panel-dependent (see
+// mygo's modules.go OnClick and internal/linux/tray.go
+// SetActivatable): on KDE Plasma, waybar and quickshell a click
+// arrives as Activate and fires OnClick, restoring the window;
+// GNOME's AppIndicator extension opens the menu on a single click
+// (after waiting out the double-click time) and fires OnClick on
+// a double click. The menu is always reachable either way.
 //
 // The tray menu is only three sections on purpose: a disabled
 // status line, "显示主窗口", and "退出". There is no mode switch
@@ -74,17 +82,7 @@ func (a *nativeApp) showMainWindow() {
 	a.win.Focus()
 }
 
-// sniTrayHandle is the Linux StatusNotifierItem tray's stop hook,
-// kept behind an interface so non-Linux builds (which never
-// construct one) don't need the Linux-only type. isRegistered
-// reports whether the item is currently registered with a
-// watcher (see shouldParkOnClose).
-type sniTrayHandle interface {
-	stop()
-	isRegistered() bool
-}
-
-// setupTray creates the tray icon, or leaves both tray handles nil
+// setupTray creates the tray icon, or leaves the tray handle nil
 // and logs (degraded mode) when the tray is disabled or
 // unavailable. Call only after the app is ready: mygo panics on
 // NewTray before that.
@@ -93,16 +91,11 @@ func (a *nativeApp) setupTray() {
 		log.Printf("sos-gui: tray disabled via SOS_GUI_NO_TRAY")
 		return
 	}
-	// Linux first: the SNI tray (sni_tray_linux.go) reports
-	// handled even when it degrades to no tray, so setup never
-	// falls through to the MyGo AppIndicator path, whose
-	// left-click is dead on Linux. Other platforms report not
-	// handled and take the MyGo path below.
-	if a.setupSNITray() {
-		return
-	}
 	// StaticFS is rooted at the repo root, so the icon path is
 	// the same one the previous client read: web/static/icons/icon-192x192.png.
+	// TrayOptions.Icon takes PNG bytes, and this file is a PNG
+	// (192x192 RGBA), so it is passed through as-is; the backend
+	// scales it to the panel's icon size.
 	icon, err := fs.ReadFile(resources.StaticFS, "web/static/icons/icon-192x192.png")
 	if err != nil {
 		log.Printf("sos-gui: tray icon not loaded: %v", err)
@@ -112,13 +105,17 @@ func (a *nativeApp) setupTray() {
 		ToolTip: "sos gui",
 	})
 	if err != nil {
-		// Degraded mode (e.g. Linux without
-		// libayatana-appindicator): no tray, closing the last
-		// window quits the app as usual.
+		// Degraded mode (e.g. no tray host on this desktop):
+		// no tray, closing the last window quits the app as
+		// usual.
 		log.Printf("sos-gui: tray unavailable, continuing without: %v", err)
 		return
 	}
 	a.tray = tray
+	// OnClick registers a click listener, which mygo turns into
+	// SetActivatable(true) on the native tray: on Linux, Activate
+	// then fires Clicked instead of opening the menu (see the
+	// header comment for the GNOME exception).
 	tray.OnClick(func() { a.showMainWindow() })
 	// A tray app must not die when its last window closes.
 	mygo.App.OnWindowAllClosed(func() {})
@@ -126,12 +123,10 @@ func (a *nativeApp) setupTray() {
 }
 
 // refreshTrayMenu rebuilds the tray menu from the current startup
-// mode. It is a no-op without a tray, and a no-op on the Linux SNI
-// tray, whose menu is static (built once at setup).
+// mode. It is a no-op without a tray. Unlike the old hand-written
+// SNI menu, which was static (built once at setup), this menu is
+// rebuilt on every call, so a later mode change is picked up.
 func (a *nativeApp) refreshTrayMenu() {
-	if a.sniTray != nil {
-		return
-	}
 	if a.tray == nil {
 		return
 	}
@@ -145,19 +140,12 @@ func (a *nativeApp) refreshTrayMenu() {
 
 // shouldParkOnClose reports whether closing the window should park
 // it in the tray instead of quitting: a real tray must exist and a
-// real quit must not be in progress. An SNI tray counts only once
-// it has actually registered with a watcher — a setup that failed
-// to register (or a watcher that went away) leaves no icon to
-// restore the window from, so closing must quit instead of hiding
-// the window into nothing.
+// real quit must not be in progress.
 func (a *nativeApp) shouldParkOnClose() bool {
 	if a.quitting {
 		return false
 	}
-	if a.tray != nil {
-		return true
-	}
-	return a.sniTray != nil && a.sniTray.isRegistered()
+	return a.tray != nil
 }
 
 // onWindowClose parks the window in the tray instead of closing

@@ -93,10 +93,10 @@ func cmdBarTester(t *testing.T, history []HistoryEntry, withClient bool) (*nativ
 		settings:   defaultSettings(),
 		history:    history,
 		drafts:     map[string]*portDraft{},
-		cmdHistIdx: -1,
 		histNavIdx: -1,
 	}
-	tt := ui.NewTester(func(c *ui.Context) { app.render(c) }, 1200, 750)
+	app.ensureSignals()
+	tt := ui.NewTester(func() { app.render() }, 1200, 750)
 	tt.Frame()
 	return app, fake, srv, tt, cleanup
 }
@@ -109,7 +109,7 @@ func clickCmdInput(t *testing.T, tt *ui.Tester) {
 	if !ok {
 		t.Fatalf("send button not found; texts = %v", tt.Texts())
 	}
-	tt.ClickAt(600, sendRect.Y+sendRect.H/2)
+	tt.ClickAt(ui.Point{X: 600, Y: sendRect.Y + sendRect.H/2})
 	tt.Frame()
 }
 
@@ -138,23 +138,24 @@ func TestCmdBarMultilineSend(t *testing.T) {
 	clickCmdInput(t, tt)
 	tt.Type("line1\nline2")
 	tt.Frame()
-	if app.cmdInput != "line1\nline2" {
-		t.Fatalf("input = %q, want line1\\nline2", app.cmdInput)
+	if peekSig(app.cmdInputSig) != "line1\nline2" {
+		t.Fatalf("input = %q, want line1\\nline2", peekSig(app.cmdInputSig))
 	}
 	tt.Key(0, ui.KeyEnter)
 	tt.Frame()
-	if app.cmdInput != "" {
-		t.Fatalf("enter must clear the input, got %q", app.cmdInput)
+	if peekSig(app.cmdInputSig) != "" {
+		t.Fatalf("enter must clear the input, got %q", peekSig(app.cmdInputSig))
 	}
 	waitLoopbackWrite(t, srv, "line1\r\nline2\r\n")
 	// Focus left the input for the terminal: typing now reaches
 	// the device, not the input.
 	tt.Type("X")
 	tt.Frame()
-	if app.cmdInput != "" {
-		t.Fatalf("typing after enter should not reach the input, got %q", app.cmdInput)
+	if peekSig(app.cmdInputSig) != "" {
+		t.Fatalf("typing after enter should not reach the input, got %q", peekSig(app.cmdInputSig))
 	}
 	waitFakeWrites(t, fake, "X")
+	assertNoUntracked(t, tt)
 }
 
 // Shift+Enter inserts a newline and sends nothing; a plain Enter
@@ -167,21 +168,22 @@ func TestCmdBarShiftEnterNewline(t *testing.T) {
 	tt.Key(ui.Shift, ui.KeyEnter)
 	tt.Type("line2")
 	tt.Frame()
-	if app.cmdInput != "line1\nline2" {
-		t.Fatalf("shift+enter should break the line, input = %q, want line1\\nline2", app.cmdInput)
+	if peekSig(app.cmdInputSig) != "line1\nline2" {
+		t.Fatalf("shift+enter should break the line, input = %q, want line1\\nline2", peekSig(app.cmdInputSig))
 	}
 	if got := loopbackWrites(srv); len(got) != 0 {
 		t.Fatalf("shift+enter must not send, writes = %q", got)
 	}
 	tt.Key(0, ui.KeyEnter)
 	tt.Frame()
-	if app.cmdInput != "" {
-		t.Fatalf("enter must clear the input, got %q", app.cmdInput)
+	if peekSig(app.cmdInputSig) != "" {
+		t.Fatalf("enter must clear the input, got %q", peekSig(app.cmdInputSig))
 	}
 	waitLoopbackWrite(t, srv, "line1\r\nline2\r\n")
 	if got := fakeWrites(fake); got != "" {
 		t.Fatalf("nothing typed into the terminal yet, fake writes = %q", got)
 	}
+	assertNoUntracked(t, tt)
 }
 
 // A multi-line history entry shows one row of one line: the
@@ -196,8 +198,8 @@ func TestCmdBarDropdownSingleLine(t *testing.T) {
 	clickCmdInput(t, tt)
 	tt.Type("AT")
 	tt.Frame()
-	if app.cmdInput != "AT" {
-		t.Fatalf("input = %q, want AT", app.cmdInput)
+	if peekSig(app.cmdInputSig) != "AT" {
+		t.Fatalf("input = %q, want AT", peekSig(app.cmdInputSig))
 	}
 	if tt.HasText("line2 is here") {
 		t.Fatalf("second line must not show in the dropdown; texts = %v", tt.Texts())
@@ -213,6 +215,7 @@ func TestCmdBarDropdownSingleLine(t *testing.T) {
 	if long.H != short.H {
 		t.Fatalf("multi-line row height = %v, short row = %v, want equal (one line)", long.H, short.H)
 	}
+	assertNoUntracked(t, tt)
 }
 
 // ↑/↓ split on the caret, the WebUI rule: in the middle of a
@@ -235,15 +238,15 @@ func TestCmdBarUpDownCaretSplit(t *testing.T) {
 	// Up from the middle moves the caret, not history.
 	tt.Key(0, ui.KeyUp)
 	tt.Frame()
-	if app.cmdInput != "AB\nCD" || app.histNavIdx != -1 {
-		t.Fatalf("up mid-draft must move the caret only, input = %q histNavIdx = %d", app.cmdInput, app.histNavIdx)
+	if peekSig(app.cmdInputSig) != "AB\nCD" || app.histNavIdx != -1 {
+		t.Fatalf("up mid-draft must move the caret only, input = %q histNavIdx = %d", peekSig(app.cmdInputSig), app.histNavIdx)
 	}
 	// Up again: the caret is now at offset 0, so history nav
 	// takes over and fills the oldest entry.
 	tt.Key(0, ui.KeyUp)
 	tt.Frame()
-	if app.cmdInput != "AT+VERSION" || app.histNavIdx != 0 {
-		t.Fatalf("up at offset 0 must navigate history, input = %q histNavIdx = %d", app.cmdInput, app.histNavIdx)
+	if peekSig(app.cmdInputSig) != "AT+VERSION" || app.histNavIdx != 0 {
+		t.Fatalf("up at offset 0 must navigate history, input = %q histNavIdx = %d", peekSig(app.cmdInputSig), app.histNavIdx)
 	}
 	// The fill re-opens the dropdown for the filled text, so
 	// the next Down would navigate the dropdown instead: Esc
@@ -253,8 +256,8 @@ func TestCmdBarUpDownCaretSplit(t *testing.T) {
 	tt.Frame()
 	tt.Key(0, ui.KeyDown)
 	tt.Frame()
-	if app.cmdInput != "" || app.histNavIdx != -1 {
-		t.Fatalf("down past newest must blank the input, input = %q histNavIdx = %d", app.cmdInput, app.histNavIdx)
+	if peekSig(app.cmdInputSig) != "" || app.histNavIdx != -1 {
+		t.Fatalf("down past newest must blank the input, input = %q histNavIdx = %d", peekSig(app.cmdInputSig), app.histNavIdx)
 	}
 	// Down at the end of a fresh draft with nowhere to go does
 	// nothing.
@@ -262,9 +265,10 @@ func TestCmdBarUpDownCaretSplit(t *testing.T) {
 	tt.Frame()
 	tt.Key(0, ui.KeyDown)
 	tt.Frame()
-	if app.cmdInput != "XY\nZW" || app.histNavIdx != -1 {
-		t.Fatalf("down at end with no history position must be a no-op, input = %q histNavIdx = %d", app.cmdInput, app.histNavIdx)
+	if peekSig(app.cmdInputSig) != "XY\nZW" || app.histNavIdx != -1 {
+		t.Fatalf("down at end with no history position must be a no-op, input = %q histNavIdx = %d", peekSig(app.cmdInputSig), app.histNavIdx)
 	}
+	assertNoUntracked(t, tt)
 }
 
 // The area grows from 1 line to 5, then stops: the Send
@@ -298,6 +302,7 @@ func TestCmdBarHeightCap(t *testing.T) {
 	if ten.Y != five.Y {
 		t.Fatalf("10-line bar must stop at the 5-line height: y5 = %v y10 = %v", five.Y, ten.Y)
 	}
+	assertNoUntracked(t, tt)
 }
 
 // Navigating the dropdown and then sending with the button
@@ -317,8 +322,8 @@ func TestCmdBarDropdownThenButtonSend(t *testing.T) {
 	tt.Frame()
 	tt.Key(0, ui.KeyDown)
 	tt.Frame()
-	if app.cmdInput != "AT+VERSION" {
-		t.Fatalf("down should fill the input live, got %q", app.cmdInput)
+	if peekSig(app.cmdInputSig) != "AT+VERSION" {
+		t.Fatalf("down should fill the input live, got %q", peekSig(app.cmdInputSig))
 	}
 	tt.Key(0, ui.KeyEscape)
 	tt.Frame()
@@ -326,25 +331,28 @@ func TestCmdBarDropdownThenButtonSend(t *testing.T) {
 	if !ok {
 		t.Fatalf("send button not found; texts = %v", tt.Texts())
 	}
-	tt.ClickAt(sendRect.X+sendRect.W/2, sendRect.Y+sendRect.H/2)
+	tt.ClickAt(ui.Point{X: sendRect.X + sendRect.W/2, Y: sendRect.Y + sendRect.H/2})
 	tt.Frame()
-	if app.cmdInput != "" {
-		t.Fatalf("button send must clear the input, got %q", app.cmdInput)
+	if peekSig(app.cmdInputSig) != "" {
+		t.Fatalf("button send must clear the input, got %q", peekSig(app.cmdInputSig))
 	}
 	waitLoopbackWrite(t, srv, "AT+VERSION\r\n")
 	// Typing after a button send reaches neither the terminal
 	// (focus did not move there) nor the input (the button holds
 	// the focus, as before). Wait out the terminal's drain first:
 	// a write that did go to the terminal arrives asynchronously.
+	// (Wall-clock wait for the plugin's input queue, not the
+	// Tester's virtual clock, so it stays a real sleep.)
 	tt.Type("X")
 	tt.Frame()
 	time.Sleep(200 * time.Millisecond)
 	if got := fakeWrites(fake); got != "" {
 		t.Fatalf("typing after a button send must not reach the terminal, fake writes = %q", got)
 	}
-	if app.cmdInput != "" {
-		t.Fatalf("typing after a button send must not reach the input, got %q", app.cmdInput)
+	if peekSig(app.cmdInputSig) != "" {
+		t.Fatalf("typing after a button send must not reach the input, got %q", peekSig(app.cmdInputSig))
 	}
+	assertNoUntracked(t, tt)
 }
 
 // The Send button keeps its old behavior: it sends and clears,
@@ -359,25 +367,28 @@ func TestCmdBarSendButtonKeepsFocus(t *testing.T) {
 	if !ok {
 		t.Fatalf("send button not found; texts = %v", tt.Texts())
 	}
-	tt.ClickAt(sendRect.X+sendRect.W/2, sendRect.Y+sendRect.H/2)
+	tt.ClickAt(ui.Point{X: sendRect.X + sendRect.W/2, Y: sendRect.Y + sendRect.H/2})
 	tt.Frame()
-	if app.cmdInput != "" {
-		t.Fatalf("button send must clear the input, got %q", app.cmdInput)
+	if peekSig(app.cmdInputSig) != "" {
+		t.Fatalf("button send must clear the input, got %q", peekSig(app.cmdInputSig))
 	}
 	waitLoopbackWrite(t, srv, "AT\r\n")
 	// Typing after a button send reaches neither the terminal
 	// (focus did not move there) nor the input (the button holds
 	// the focus, as before). Wait out the terminal's drain first:
 	// a write that did go to the terminal arrives asynchronously.
+	// (Wall-clock wait for the plugin's input queue, not the
+	// Tester's virtual clock, so it stays a real sleep.)
 	tt.Type("X")
 	tt.Frame()
 	time.Sleep(200 * time.Millisecond)
 	if got := fakeWrites(fake); got != "" {
 		t.Fatalf("typing after a button send must not reach the terminal, fake writes = %q", got)
 	}
-	if app.cmdInput != "" {
-		t.Fatalf("typing after a button send must not reach the input, got %q", app.cmdInput)
+	if peekSig(app.cmdInputSig) != "" {
+		t.Fatalf("typing after a button send must not reach the input, got %q", peekSig(app.cmdInputSig))
 	}
+	assertNoUntracked(t, tt)
 }
 
 // cmdInputBox returns the rendered box of the command input
@@ -496,6 +507,7 @@ func TestCmdBarSingleLineDefault(t *testing.T) {
 	if heights["6 lines"] != heights["5 lines"] || heights["10 lines"] != heights["5 lines"] {
 		t.Fatalf("bar must stop at 5 lines: 5=%d 6=%d 10=%d", heights["5 lines"], heights["6 lines"], heights["10 lines"])
 	}
+	assertNoUntracked(t, tt)
 }
 
 // The input's corners are Radius 10, like the panel search box:
@@ -524,6 +536,7 @@ func TestCmdBarRadius10(t *testing.T) {
 	if first-left > 12 {
 		t.Fatalf("top-row fill starts %dpx in from the box edge, want <= 12 (Radius 10, not a stadium)", first-left)
 	}
+	assertNoUntracked(t, tt)
 }
 
 // Clicking a dropdown row fills a long entry and puts the caret
@@ -543,11 +556,11 @@ func TestCmdBarClickFillScrollsToEnd(t *testing.T) {
 	if !ok {
 		t.Fatalf("dropdown row not found; texts = %v", tt.Texts())
 	}
-	tt.ClickAt(row.X+row.W/2, row.Y+row.H/2)
+	tt.ClickAt(ui.Point{X: row.X + row.W/2, Y: row.Y + row.H/2})
 	tt.Frame()
 	tt.Frame()
-	if app.cmdInput != six {
-		t.Fatalf("click must fill the input, got %q", app.cmdInput)
+	if peekSig(app.cmdInputSig) != six {
+		t.Fatalf("click must fill the input, got %q", peekSig(app.cmdInputSig))
 	}
 	// The fill re-opens the dropdown for the filled text, and the
 	// reopened row paints the input's own background color: close
@@ -570,4 +583,5 @@ func TestCmdBarClickFillScrollsToEnd(t *testing.T) {
 	if h := bottom - top + 1; h < 100 || h > 120 {
 		t.Fatalf("filled bar height = %d, want ~112 (5 lines)", h)
 	}
+	assertNoUntracked(t, tt)
 }

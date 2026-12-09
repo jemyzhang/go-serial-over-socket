@@ -9,6 +9,7 @@ import (
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/plugins/terminal"
+	"github.com/egoist/mygo/ui"
 )
 
 // The local terminal is the single global split pane beside the
@@ -161,11 +162,13 @@ func (a *nativeApp) openLocalTerminal(forceRaw bool) {
 		a.setStatus("%s", fallback)
 	}
 	startDir, _ := os.UserHomeDir()
-	// No OnKey: the local terminal needs none of the serial
-	// interceptions — Ctrl+S goes to the shell as XOFF (the
-	// save-output path is serial-only), and Ctrl+, is handled by
-	// the frame-level Shortcut regardless of focus. Copy, paste
-	// and scrolling are plugin-level.
+	// OnKey claims the window shortcuts (see windowShortcutKey):
+	// in 1.0 the plugin sends any key OnKey leaves to the shell,
+	// never on to the window's shortcuts — so without this the
+	// shortcuts die while the local terminal is focused. Ctrl+S
+	// is NOT claimed: it goes to the shell as XOFF (the
+	// save-output path is serial-only). Copy, paste and
+	// scrolling are plugin-level.
 	var term *terminal.Terminal
 	term, err := newTerminalFunc(terminal.Options{
 		Command:      cmd,
@@ -176,6 +179,9 @@ func (a *nativeApp) openLocalTerminal(forceRaw bool) {
 		CopyOnSelect: copyOnSelectMode(s.CopyOnSelect),
 		OnExit: func(code int) {
 			a.onLocalExit(term, code)
+		},
+		OnKey: func(mods ui.Modifiers, key ui.Key) bool {
+			return a.windowShortcutKey(mods, key)
 		},
 		// OnSearch feeds the local find bar's count (see
 		// recordFindStatus): it runs on the main thread, from
@@ -211,8 +217,8 @@ func (a *nativeApp) openLocalTerminal(forceRaw bool) {
 		dir:  startDir,
 		tmux: cmd != nil,
 	}
-	a.localFocusPending = true
 	a.mu.Unlock()
+	a.localFocusPending = true
 	a.invalidate()
 }
 
@@ -224,8 +230,8 @@ func (a *nativeApp) openLocalTerminal(forceRaw bool) {
 func (a *nativeApp) syncSplitSettings() {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	a.settings.SplitLayout = a.splitLayout
-	a.settings.SplitPercent = a.splitPercent
+	a.settings.SplitLayout = peekSig(a.splitLayoutSig)
+	a.settings.SplitPercent = peekSig(a.splitPercentSig)
 }
 
 // setSplitLayout switches the split layout ("right" | "below")
@@ -236,10 +242,10 @@ func (a *nativeApp) setSplitLayout(layout string) {
 	if layout != splitLayoutRight && layout != splitLayoutBelow {
 		return
 	}
-	if a.splitLayout == layout {
+	if peekSig(a.splitLayoutSig) == layout {
 		return
 	}
-	a.splitLayout = layout
+	setSig(a.splitLayoutSig, layout)
 	a.syncSplitSettings()
 	a.mu.Lock()
 	s := a.settings
@@ -264,7 +270,7 @@ func (a *nativeApp) closeLocalTerminal() {
 	a.syncSplitSettings()
 	// A zoomed pane cannot outlive the split: closing the local
 	// terminal drops the zoom, so a later open starts split.
-	a.paneZoomed = false
+	setSig(a.paneZoomedSig, false)
 	// The local find bar belongs to this terminal: end its
 	// search and hide it (the next local terminal starts
 	// without one).
@@ -276,8 +282,8 @@ func (a *nativeApp) closeLocalTerminal() {
 		return
 	}
 	a.localTerm = nil
-	a.termFocusPending = true
 	a.mu.Unlock()
+	a.termFocusPending = true
 	// The field is cleared before Close, so an OnExit this Close
 	// triggers sees no local terminal and ignores it.
 	_ = lt.term.Close()

@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/plugins/terminal"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -68,20 +69,21 @@ func TestHistoryDividerPaints(t *testing.T) {
 		ports: map[string]PortInfo{
 			"ttyUSB0": {ID: "ttyUSB0", Status: "connected", Connected: true, Alias: "sensor", Baudrate: 115200, Databits: 8, Stopbit: 1, Parity: "N", Description: "USB Serial"},
 		},
-		portIDs:      []string{"ttyUSB0"},
-		selected:     "ttyUSB0",
-		terms:        map[string]*termSession{"ttyUSB0": {term: term, conn: conn}},
-		settings:     defaultSettings(),
-		settingsOpen: true,
-		panelSection: settingsTabHistory,
-		status:       "服务连接成功",
+		portIDs:  []string{"ttyUSB0"},
+		selected: "ttyUSB0",
+		terms:    map[string]*termSession{"ttyUSB0": {term: term, conn: conn}},
+		settings: defaultSettings(),
+		status:   "服务连接成功",
 		history: []HistoryEntry{
 			{ID: "h1", Command: "AT+VERSION"},
 			{ID: "h2", Command: "STATUS?"},
 		},
 		drafts: map[string]*portDraft{},
 	}
-	tt := ui.NewTester(func(c *ui.Context) { app.render(c) }, 1200, 750)
+	app.ensureSignals()
+	setSig(app.settingsOpenSig, true)
+	setSig(app.panelSectionSig, settingsTabHistory)
+	tt := ui.NewTester(func() { app.render() }, 1200, 750)
 	tt.Frame()
 	img := tt.Image()
 	r1, ok1 := tt.Find("AT+VERSION")
@@ -95,6 +97,10 @@ func TestHistoryDividerPaints(t *testing.T) {
 	yBottom := int(r2.Y * float32(scale))
 	if !scanHairlineBetween(img, yTop, yBottom, 200) {
 		t.Errorf("no hairline between history rows (y %d..%d); the divider is still not painting", yTop, yBottom)
+	}
+
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Errorf("untracked reads: %v", u)
 	}
 }
 
@@ -115,16 +121,17 @@ func TestPortsDividerPaints(t *testing.T) {
 			"ttyUSB0": {ID: "ttyUSB0", Status: "connected", Connected: true, Alias: "sensor", Baudrate: 115200, Databits: 8, Stopbit: 1, Parity: "N", Description: "USB Serial"},
 			"ttyUSB1": {ID: "ttyUSB1", Status: "disconnected", Alias: "card", Baudrate: 921600, Databits: 8, Stopbit: 1, Parity: "N", Description: "USB Serial"},
 		},
-		portIDs:      []string{"ttyUSB0", "ttyUSB1"},
-		selected:     "ttyUSB0",
-		terms:        map[string]*termSession{"ttyUSB0": {term: term, conn: conn}},
-		settings:     defaultSettings(),
-		settingsOpen: true,
-		panelSection: settingsTabPorts,
-		status:       "服务连接成功",
-		drafts:       map[string]*portDraft{},
+		portIDs:  []string{"ttyUSB0", "ttyUSB1"},
+		selected: "ttyUSB0",
+		terms:    map[string]*termSession{"ttyUSB0": {term: term, conn: conn}},
+		settings: defaultSettings(),
+		status:   "服务连接成功",
+		drafts:   map[string]*portDraft{},
 	}
-	tt := ui.NewTester(func(c *ui.Context) { app.render(c) }, 1200, 750)
+	app.ensureSignals()
+	setSig(app.settingsOpenSig, true)
+	setSig(app.panelSectionSig, settingsTabPorts)
+	tt := ui.NewTester(func() { app.render() }, 1200, 750)
 	tt.Frame()
 	img := tt.Image()
 	// Anchor on the panel rows' detail lines, not the aliases:
@@ -142,6 +149,10 @@ func TestPortsDividerPaints(t *testing.T) {
 	if !scanHairlineBetween(img, yTop, yBottom, 200) {
 		t.Errorf("no hairline between port rows (y %d..%d); the divider is still not painting", yTop, yBottom)
 	}
+
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Errorf("untracked reads: %v", u)
+	}
 }
 
 // TestHairlineConstruction isolates the Fill() defect: the old
@@ -153,16 +164,16 @@ func TestPortsDividerPaints(t *testing.T) {
 func TestHairlineConstruction(t *testing.T) {
 	border := darkPalette.hex(darkPalette.border)
 	render := func(old bool) (*image.RGBA, *ui.Tester) {
-		tt := ui.NewTester(func(c *ui.Context) {
-			ui.Column(c).Background(ui.RGBA(0, 0, 0, 255)).Children(func() {
-				ui.Column(c).Gap(16).Children(func() {
-					ui.Text(c, "AAA").TextColor(ui.RGBA(255, 255, 255, 255))
+		tt := ui.NewTester(func() {
+			ui.Column().Style(s.Background(s.RGBA(0, 0, 0, 255))).Children(func() {
+				ui.Column().Style(s.Gap(16)).Children(func() {
+					ui.Text("AAA").Style(s.TextColor(s.RGBA(255, 255, 255, 255)))
 					if old {
-						ui.Row(c).Height(1).Fill().Background(border)
+						ui.Row().Style(s.Height(s.Fill), s.Width(s.Fill), s.Background(border))
 					} else {
-						ui.Row(c).Height(1).AlignSelf(ui.Stretch).Shrink(0).Background(border)
+						ui.Row().Style(s.Height(1), s.AlignSelf(s.Stretch), s.NoShrink(true), s.Background(border))
 					}
-					ui.Text(c, "BBB").TextColor(ui.RGBA(255, 255, 255, 255))
+					ui.Text("BBB").Style(s.TextColor(s.RGBA(255, 255, 255, 255)))
 				})
 			})
 		}, 400, 300)
@@ -194,6 +205,12 @@ func TestHairlineConstruction(t *testing.T) {
 	if scanHairlineBetween(imgOld, yTopOld, yBottomOld, 200) {
 		t.Error("old Fill() construction painted a line — the defect model changed; re-check before trusting the fix")
 	}
+	if u := ttNew.Untracked(); len(u) > 0 {
+		t.Errorf("untracked reads: %v", u)
+	}
+	if w := ttNew.OwnedWrites(); len(w) > 0 {
+		t.Errorf("owned writes: %v", w)
+	}
 }
 
 // TestWidgetThemeTooltipColors pins the tooltip inverse colors
@@ -205,11 +222,11 @@ func TestHairlineConstruction(t *testing.T) {
 // wrong way round from what the app wants.
 func TestWidgetThemeTooltipColors(t *testing.T) {
 	th := widgetTheme(true)
-	if th.Inverse != ui.RGBA(0, 0, 0, 0.85) || th.InverseText != ui.RGBA(255, 255, 255, 1) {
+	if th.Inverse != s.RGBA(0, 0, 0, 0.85) || th.InverseText != s.RGBA(255, 255, 255, 1) {
 		t.Errorf("dark widgetTheme inverse = %v on %v, want semi-transparent black on white", th.Inverse, th.InverseText)
 	}
 	th = widgetTheme(false)
-	if th.Inverse != ui.RGBA(255, 255, 255, 0.85) || th.InverseText != ui.RGBA(0, 0, 0, 1) {
+	if th.Inverse != s.RGBA(255, 255, 255, 0.85) || th.InverseText != s.RGBA(0, 0, 0, 1) {
 		t.Errorf("light widgetTheme inverse = %v on %v, want semi-transparent white on black", th.Inverse, th.InverseText)
 	}
 }
@@ -228,13 +245,17 @@ func TestTooltipFollowsTheme(t *testing.T) {
 	for _, dark := range []bool{true, false} {
 		app := localTestApp()
 		app.settings.Dark = dark
-		tt := ui.NewTester(func(c *ui.Context) { app.render(c) }, 1200, 750)
+		// Render no longer syncs plain state into the mirror
+		// signals at mount (OwnedWrites), so sync explicitly
+		// after mutating the plain field.
+		app.ensureSignals()
+		tt := ui.NewTester(func() { app.render() }, 1200, 750)
 		tt.Frame()
 		r, ok := tt.Find("sensor")
 		if !ok {
 			t.Fatalf("dark=%v: pill text not rendered: %v", dark, tt.Texts())
 		}
-		tt.Move(r.X+r.W/2, r.Y+r.H/2)
+		tt.MoveTo(ui.Point{X: r.X + r.W/2, Y: r.Y + r.H/2})
 		tt.Frame()
 		tt.Advance(2 * time.Second)
 		tt.Frame()
@@ -295,5 +316,8 @@ func TestTooltipFollowsTheme(t *testing.T) {
 			}
 		}
 		t.Logf("dark=%v tooltip fill=%v textBright=%d textDim=%d", dark, fill, bright, dim)
+		if u := tt.Untracked(); len(u) > 0 {
+			t.Errorf("untracked reads: %v", u)
+		}
 	}
 }

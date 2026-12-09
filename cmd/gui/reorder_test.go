@@ -40,10 +40,10 @@ func reorderTester(t *testing.T) (*nativeApp, *ui.Tester, func()) {
 		terms:      terms,
 		settings:   defaultSettings(),
 		drafts:     map[string]*portDraft{},
-		cmdHistIdx: -1,
 		histNavIdx: -1,
 	}
-	tt := ui.NewTester(func(c *ui.Context) { app.render(c) }, 1200, 750)
+	app.ensureSignals()
+	tt := ui.NewTester(func() { app.render() }, 1200, 750)
 	tt.Frame()
 	cleanup := func() {
 		for _, sess := range terms {
@@ -71,12 +71,12 @@ func pillNameCenter(t *testing.T, tt *ui.Tester, name string) (float32, float32)
 // dragPill presses on the pill showing from, moves in steps to
 // (toX, toY), and releases there — the mygo drag helper's shape.
 func dragPill(tt *ui.Tester, fromX, fromY, toX, toY float32) {
-	tt.Press(fromX, fromY)
+	tt.Press(ui.Point{X: fromX, Y: fromY}, 0)
 	for k := 1; k <= 4; k++ {
 		f := float32(k) / 4
-		tt.Move(fromX+(toX-fromX)*f, fromY+(toY-fromY)*f)
+		tt.MoveTo(ui.Point{X: fromX + (toX-fromX)*f, Y: fromY + (toY-fromY)*f})
 	}
-	tt.Release(toX, toY)
+	tt.Release(ui.Point{X: toX, Y: toY})
 	tt.Frame()
 }
 
@@ -158,13 +158,14 @@ func TestPillDragReorders(t *testing.T) {
 	if app.selected != "ttyUSB0" {
 		t.Errorf("selected = %q, want ttyUSB0", app.selected)
 	}
+	assertNoUntracked(t, tt)
 }
 
 func TestPillClickStillSelects(t *testing.T) {
 	app, tt, cleanup := reorderTester(t)
 	defer cleanup()
 	x, y := pillNameCenter(t, tt, "ttyUSB1")
-	tt.ClickAt(x, y)
+	tt.ClickAt(ui.Point{X: x, Y: y})
 	tt.Frame()
 	if app.selected != "ttyUSB1" {
 		t.Errorf("selected = %q, want ttyUSB1", app.selected)
@@ -172,6 +173,7 @@ func TestPillClickStillSelects(t *testing.T) {
 	if got := app.portIDs; !slices.Equal(got, []string{"ttyUSB0", "ttyUSB1", "ttyUSB2"}) {
 		t.Errorf("a click reordered the pills: %v", got)
 	}
+	assertNoUntracked(t, tt)
 }
 
 func TestPillDragOutsideStripDoesNothing(t *testing.T) {
@@ -183,6 +185,7 @@ func TestPillDragOutsideStripDoesNothing(t *testing.T) {
 	if got := app.portIDs; !slices.Equal(got, []string{"ttyUSB0", "ttyUSB1", "ttyUSB2"}) {
 		t.Errorf("drag off the strip reordered the pills: %v", got)
 	}
+	assertNoUntracked(t, tt)
 }
 
 func TestPillDragSurvivesBroadcast(t *testing.T) {
@@ -208,4 +211,5 @@ func TestPillDragSurvivesBroadcast(t *testing.T) {
 	if got := app.portIDs; !slices.Equal(got, []string{"ttyUSB1", "ttyUSB2", "ttyUSB0", "ttyUSB3"}) {
 		t.Errorf("after broadcast: portIDs = %v", got)
 	}
+	assertNoUntracked(t, tt)
 }

@@ -88,8 +88,8 @@ func (a *nativeApp) windowOptions() mygo.WindowOptions {
 		Width:  1200,
 		Height: 750,
 		Page:   mygo.PageOptions{DevTools: mygo.DevToolsDisabled},
-		Content: ui.View(func(c *ui.Context) {
-			a.render(c)
+		Content: ui.View(func() {
+			a.render()
 		}),
 	}
 }

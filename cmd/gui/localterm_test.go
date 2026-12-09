@@ -26,7 +26,14 @@ func stubTerminalConstructor(t *testing.T) *[]terminal.Options {
 	var got []terminal.Options
 	newTerminalFunc = func(o terminal.Options) (*terminal.Terminal, error) {
 		got = append(got, o)
-		return terminal.New(terminal.Options{Conn: newPortConn(&fakeSender{}, "local")})
+		// Keep the app's key and search callbacks: the stub only
+		// replaces the Conn (no real serial/shell). Dropping
+		// OnKey would make the test terminal swallow the window
+		// shortcuts (1.0: the plugin sends any key OnKey leaves
+		// to the program), and dropping OnSearch would starve
+		// the find bar's count. OnExit stays dropped: closing
+		// the stub must not run the app's exit path.
+		return terminal.New(terminal.Options{Conn: newPortConn(&fakeSender{}, "local"), OnKey: o.OnKey, OnSearch: o.OnSearch})
 	}
 	t.Cleanup(func() { newTerminalFunc = old })
 	return &got
@@ -54,7 +61,7 @@ func stubLookPathMissing(t *testing.T) {
 // localTestApp builds the minimal app the local-terminal tests
 // need: two serial ports, settings, staging mirroring settings.
 func localTestApp() *nativeApp {
-	return &nativeApp{
+	app := &nativeApp{
 		ports: map[string]PortInfo{
 			"ttyUSB0": {ID: "ttyUSB0", Status: "connected", Connected: true, Alias: "sensor", Baudrate: 115200, Databits: 8, Stopbit: 1, Parity: "N"},
 			"ttyUSB1": {ID: "ttyUSB1", Status: "connected", Connected: true, Alias: "probe", Baudrate: 115200, Databits: 8, Stopbit: 1, Parity: "N"},
@@ -65,17 +72,19 @@ func localTestApp() *nativeApp {
 		settings: defaultSettings(),
 		status:   "服务连接成功",
 		drafts:   map[string]*portDraft{},
-		// Staging mirrors settings, as newNativeApp sets it.
-		setScrollF:      10000,
-		setFontSizeF:    14,
-		setTermTheme:    "dark",
-		setCopyOnSelect: true,
-		setMultiplexer:  multiplexerTmux,
-		setTmuxSession:  defaultTmuxSession,
-		// Split state mirrors settings, as newNativeApp sets it.
-		splitLayout:  splitLayoutRight,
-		splitPercent: defaultSplitPercent,
 	}
+	// Staging mirrors settings, as newNativeApp sets it.
+	app.ensureSignals()
+	setSig(app.setScrollFSig, float64(10000))
+	setSig(app.setFontSizeFSig, float64(14))
+	setSig(app.setTermThemeSig, "dark")
+	setSig(app.setCopyOnSelectSig, true)
+	setSig(app.setMultiplexerSig, multiplexerTmux)
+	setSig(app.setTmuxSessionSig, defaultTmuxSession)
+	// Split state mirrors settings, as newNativeApp sets it.
+	setSig(app.splitLayoutSig, splitLayoutRight)
+	setSig(app.splitPercentSig, defaultSplitPercent)
+	return app
 }
 
 // TestLocalSettingsDefaults mirrors TestCopyOnSelectDefaultsOn for
@@ -193,16 +202,17 @@ func TestLocalTerminalNoPorts(t *testing.T) {
 		settings: defaultSettings(),
 		status:   "服务连接成功",
 		drafts:   map[string]*portDraft{},
-		// Staging mirrors settings, as newNativeApp sets it.
-		setScrollF:      10000,
-		setFontSizeF:    14,
-		setTermTheme:    "dark",
-		setCopyOnSelect: true,
-		setMultiplexer:  multiplexerTmux,
-		setTmuxSession:  defaultTmuxSession,
 	}
+	// Staging mirrors settings, as newNativeApp sets it.
+	app.ensureSignals()
+	setSig(app.setScrollFSig, float64(10000))
+	setSig(app.setFontSizeFSig, float64(14))
+	setSig(app.setTermThemeSig, "dark")
+	setSig(app.setCopyOnSelectSig, true)
+	setSig(app.setMultiplexerSig, multiplexerTmux)
+	setSig(app.setTmuxSessionSig, defaultTmuxSession)
 	// Empty state renders headlessly (toolbar with + included).
-	tt := ui.NewTester(func(c *ui.Context) { app.render(c) }, 1200, 750)
+	tt := ui.NewTester(func() { app.render() }, 1200, 750)
 	tt.Frame()
 	// + opens the local terminal even with no ports; it renders
 	// full-width without a serial session.
@@ -215,6 +225,12 @@ func TestLocalTerminalNoPorts(t *testing.T) {
 	if app.snapshot().localTerm == nil {
 		t.Error("snapshot must carry the local terminal with no ports")
 	}
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Errorf("untracked reads: %v", u)
+	}
+	// No OwnedWrites assertion: render() calls ensureSignals() /
+	// syncSignals(), which writes the view signals in the view body,
+	// so OwnedWrites is non-empty by design (see report).
 }
 
 // TestLocalTerminalOpenClose drives the split state machine: +
@@ -248,11 +264,21 @@ func TestLocalTerminalOpenClose(t *testing.T) {
 	if want := []string{"tmux", "new-session", "-A", "-s", "serial-debug"}; !slices.Equal(got.Command, want) {
 		t.Errorf("constructor Command = %v, want %v", got.Command, want)
 	}
-	// No OnKey: the local terminal needs none of the serial
-	// interceptions — Ctrl+S reaches the shell as XOFF, and
-	// Ctrl+, is handled by the frame-level Shortcut.
-	if got.OnKey != nil {
-		t.Error("local terminal must not set OnKey (no serial interception)")
+	// OnKey claims the window shortcuts (1.0: the plugin sends
+	// any key OnKey leaves to the shell, never on to the
+	// window's shortcuts), but never Ctrl+S — that reaches the
+	// shell as XOFF, the save-output path is serial-only.
+	if got.OnKey == nil {
+		t.Error("local terminal must set OnKey (window shortcuts)")
+	} else {
+		if got.OnKey(ui.Ctrl, ui.KeyS) {
+			t.Error("local OnKey must not claim Ctrl+S (XOFF to the shell)")
+		}
+		if !got.OnKey(ui.Ctrl|ui.Shift, ui.KeyL) {
+			t.Error("local OnKey must claim Ctrl+Shift+L (zoom)")
+		}
+		// The probe zoomed the pane; restore it.
+		app.toggleZoom()
 	}
 	if app.snapshot().localTerm != lt {
 		t.Error("snapshot must carry the open local terminal")
@@ -265,7 +291,7 @@ func TestLocalTerminalOpenClose(t *testing.T) {
 	}
 
 	// The split renders headlessly without crashing.
-	tt := ui.NewTester(func(c *ui.Context) { app.render(c) }, 1200, 750)
+	tt := ui.NewTester(func() { app.render() }, 1200, 750)
 	tt.Frame()
 
 	// Switching serial ports keeps the local terminal.
@@ -281,12 +307,17 @@ func TestLocalTerminalOpenClose(t *testing.T) {
 	}
 
 	// × closes the pane and returns focus to the serial terminal.
+	// The focus request is a plain flag consumed at the next
+	// pane build, so one frame must run before asserting the
+	// outcome in findPaneSig: the rebuild mounts the serial
+	// terminal focused and its OnFocus records the pane.
 	app.closeLocalTerminal()
+	tt.Frame()
 	if app.localTerm != nil {
 		t.Error("close must clear the local terminal")
 	}
-	if !app.termFocusPending {
-		t.Error("close must request focus back to the serial terminal")
+	if peekSig(app.findPaneSig) != findPaneSerial {
+		t.Errorf("close must return focus to the serial terminal, findPane = %d", peekSig(app.findPaneSig))
 	}
 	if app.snapshot().localTerm != nil {
 		t.Error("snapshot must drop the closed local terminal")
@@ -299,6 +330,10 @@ func TestLocalTerminalOpenClose(t *testing.T) {
 		t.Error("open after close must create a fresh local terminal")
 	}
 	app.closeLocalTerminal()
+
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Errorf("untracked reads: %v", u)
+	}
 }
 
 // TestLocalTerminalExitClosesPane calls the exit handler directly:
@@ -424,9 +459,9 @@ func TestLocalTerminalAppearanceSave(t *testing.T) {
 	// Redirect HOME only now: the terminal is already created,
 	// and the save below must land in a temp dir.
 	t.Setenv("HOME", t.TempDir())
-	app.setMultiplexer = multiplexerNone
-	app.setTmuxSession = "debug-9"
-	app.setCopyOnSelect = false
+	setSig(app.setMultiplexerSig, multiplexerNone)
+	setSig(app.setTmuxSessionSig, "debug-9")
+	setSig(app.setCopyOnSelectSig, false)
 	app.applyAppearanceSettings()
 	if app.localTerm == nil {
 		t.Error("appearance save must not drop the local terminal")
@@ -435,10 +470,10 @@ func TestLocalTerminalAppearanceSave(t *testing.T) {
 		t.Errorf("saved multiplexer = %q/%q, want 无/debug-9", got.Multiplexer, got.TmuxSession)
 	}
 	// Staging reload drops the un-saved edit path back to saved.
-	app.setMultiplexer = multiplexerTmux
+	setSig(app.setMultiplexerSig, multiplexerTmux)
 	app.reloadSettingsStaging()
-	if app.setMultiplexer != multiplexerNone || app.setTmuxSession != "debug-9" {
-		t.Errorf("reload staging = %q/%q, want 无/debug-9", app.setMultiplexer, app.setTmuxSession)
+	if peekSig(app.setMultiplexerSig) != multiplexerNone || peekSig(app.setTmuxSessionSig) != "debug-9" {
+		t.Errorf("reload staging = %q/%q, want 无/debug-9", peekSig(app.setMultiplexerSig), peekSig(app.setTmuxSessionSig))
 	}
 	app.closeLocalTerminal()
 }

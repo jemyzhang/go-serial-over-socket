@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/egoist/mygo/plugins/terminal"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -57,7 +58,20 @@ var lightPalette = palette{
 	section: "0369a1",
 }
 
-func (p palette) hex(s string) ui.Color { return ui.Hex("#" + s) }
+func (p palette) hex(s string) style.Color { return style.Hex("#" + s) }
+
+// Theme-following colors: the palette values with no ui.Theme slot,
+// as s.LightDark pairs (made once, at package level — the pairs are
+// capped at 224, and there are four). They follow the window theme
+// without a binding, like s.Palette tokens. dim is the same hex in
+// both themes, so it is a plain literal.
+var (
+	colorElevated = style.LightDark(style.Hex("#fcfcfdf7"), style.Hex("#26262af7"))
+	colorTermBg   = style.LightDark(style.Hex("#ffffff"), style.Hex("#0b0d10"))
+	colorSection  = style.LightDark(style.Hex("#0369a1"), style.Hex("#7dd3fc"))
+	colorShadow   = style.LightDark(style.Hex("#3c28321f"), style.Hex("#00000066"))
+	colorDim      = style.Hex("#8e8e93")
+)
 
 // widgetTheme returns the mygo widget theme for the app's dark/light
 // mode, with the tooltip (and toast) inverse colors set so tooltips
@@ -72,17 +86,37 @@ func (p palette) hex(s string) ui.Color { return ui.Hex("#" + s) }
 // alpha is real: node backgrounds composite it (the palette
 // already relies on translucent fills), so the tooltip lets a
 // little of what's beneath show through instead of a flat slab.
+//
+// The theme also carries the app palette: the view styles name
+// colors through s.Palette tokens, which resolve against this
+// theme and follow a theme change without bindings — so the
+// chrome colors below are the palette's, not the framework
+// defaults. Slots with no palette equivalent (Selection, Focus,
+// Scrollbar, BorderStrong) keep the framework defaults.
 func widgetTheme(dark bool) *ui.Theme {
+	p := lightPalette
 	th := ui.LightTheme()
 	if dark {
+		p = darkPalette
 		th = ui.DarkTheme()
 	}
+	th.Background = p.hex(p.bg)
+	th.Surface = p.hex(p.surface)
+	th.SurfaceHover = p.hex(p.hover)
+	th.SurfacePressed = p.hex(p.active)
+	th.Border = p.hex(p.border)
+	th.Text = p.hex(p.text)
+	th.TextMuted = p.hex(p.muted)
+	th.Accent = p.hex(p.accent)
+	th.Danger = p.hex(p.danger)
+	th.Warning = p.hex(p.warning)
+	th.Success = p.hex(p.success)
 	if dark {
-		th.Inverse = ui.RGBA(0, 0, 0, 0.85)
-		th.InverseText = ui.RGBA(255, 255, 255, 1)
+		th.Inverse = style.RGBA(0, 0, 0, 0.85)
+		th.InverseText = style.RGBA(255, 255, 255, 1)
 	} else {
-		th.Inverse = ui.RGBA(255, 255, 255, 0.85)
-		th.InverseText = ui.RGBA(0, 0, 0, 1)
+		th.Inverse = style.RGBA(255, 255, 255, 0.85)
+		th.InverseText = style.RGBA(0, 0, 0, 1)
 	}
 	return th
 }
@@ -101,25 +135,25 @@ func terminalTheme(name string) *terminal.Theme {
 	}
 	switch name {
 	case "light":
-		base.Foreground = ui.Hex("#0f172a")
-		base.Background = ui.Hex("#ffffff")
-		base.Cursor = ui.Hex("#ea6645")
-		base.Selection = ui.RGBA(234, 102, 69, 0.2)
+		base.Foreground = style.Hex("#0f172a")
+		base.Background = style.Hex("#ffffff")
+		base.Cursor = style.Hex("#ea6645")
+		base.Selection = style.RGBA(234, 102, 69, 0.2)
 	case "blue":
-		base.Foreground = ui.Hex("#93c5fd")
-		base.Background = ui.Hex("#0b1329")
-		base.Cursor = ui.Hex("#38bdf8")
-		base.Selection = ui.RGBA(56, 189, 248, 0.25)
+		base.Foreground = style.Hex("#93c5fd")
+		base.Background = style.Hex("#0b1329")
+		base.Cursor = style.Hex("#38bdf8")
+		base.Selection = style.RGBA(56, 189, 248, 0.25)
 	case "green":
-		base.Foreground = ui.Hex("#86efac")
-		base.Background = ui.Hex("#0a1a0f")
-		base.Cursor = ui.Hex("#4ade80")
-		base.Selection = ui.RGBA(74, 222, 128, 0.25)
+		base.Foreground = style.Hex("#86efac")
+		base.Background = style.Hex("#0a1a0f")
+		base.Cursor = style.Hex("#4ade80")
+		base.Selection = style.RGBA(74, 222, 128, 0.25)
 	default: // "dark" and anything unknown
-		base.Foreground = ui.Hex("#f1f5f9")
-		base.Background = ui.Hex("#0a0e17")
-		base.Cursor = ui.Hex("#ea6645")
-		base.Selection = ui.RGBA(234, 102, 69, 0.35)
+		base.Foreground = style.Hex("#f1f5f9")
+		base.Background = style.Hex("#0a0e17")
+		base.Cursor = style.Hex("#ea6645")
+		base.Selection = style.RGBA(234, 102, 69, 0.35)
 	}
 	return base
 }
@@ -132,17 +166,21 @@ func terminalTheme(name string) *terminal.Theme {
 // Flashing is NOT part of this mapping: only the pill dot
 // flashes, and only while its port records (see lampDotColor);
 // every other dot renders this color at full opacity.
-func statusColor(p palette, info PortInfo) string {
+// The colors are s.Palette tokens, so they follow the window
+// theme; callers inside a ui.For row may pass them straight to
+// a style, and callers needing live updates (the toolbar lamp)
+// wrap them in a func reading the breath signal.
+func statusColor(info PortInfo) style.Color {
 	if info.Connected {
-		return p.success
+		return style.Palette.Success
 	}
 	if info.Status == "connecting" {
-		return p.warning
+		return style.Palette.Warning
 	}
 	if info.Status == "error" {
-		return p.danger
+		return style.Palette.Danger
 	}
-	return p.danger
+	return style.Palette.Danger
 }
 
 func displayName(info PortInfo) string {
@@ -237,13 +275,13 @@ func nextBreathTarget(cur float32) float32 {
 // connecting amber still, disconnected and error stop red still.
 // Panel row dots and the command bar dot never call this: they
 // render statusColor directly, so they share the colors but
-// never flash.
-func lampDotColor(p palette, info PortInfo, recording bool, breath float32) ui.Color {
+// never flash. .Alpha keeps the Palette token (unlike Mix/Over,
+// which blend as black), so the flash still follows the theme.
+func lampDotColor(info PortInfo, recording bool, breath float32) style.Color {
 	if info.Connected && recording {
-		r, g, b := parseHex6(p.success)
-		return ui.RGBA(r, g, b, breath)
+		return style.Palette.Success.Alpha(breath)
 	}
-	return p.hex(statusColor(p, info))
+	return statusColor(info)
 }
 
 // pillConnectButton maps a port's connection state to its pill
@@ -259,20 +297,20 @@ func lampDotColor(p palette, info PortInfo, recording bool, breath float32) ui.C
 // fall-through to the pill Row is unproven, while a gated Button
 // provably consumes the click (the record-dot pattern), so the
 // pill never switches on a dead-button click.
-func pillConnectButton(p palette, info PortInfo) (color, tip, action string, disabled bool) {
+func pillConnectButton(info PortInfo) (color style.Color, tip, action string, disabled bool) {
 	if info.Gone {
-		return p.muted, "硬件已拔出", "", true
+		return style.Palette.TextMuted, "硬件已拔出", "", true
 	}
 	if info.Connected {
-		return p.success, "断开", "disconnect", false
+		return style.Palette.Success, "断开", "disconnect", false
 	}
 	if info.Status == "connecting" {
-		return p.warning, "连接中", "", true
+		return style.Palette.Warning, "连接中", "", true
 	}
 	if info.Status == "error" {
-		return p.danger, "连接", "connect", false
+		return style.Palette.Danger, "连接", "connect", false
 	}
-	return p.muted, "连接", "connect", false
+	return style.Palette.TextMuted, "连接", "connect", false
 }
 
 // pillRecordButton maps a port's recording state to its pill ●
@@ -282,28 +320,14 @@ func pillConnectButton(p palette, info PortInfo) (color, tip, action string, dis
 // recording needs a connected port (a connecting port is not
 // one yet). The disabled tip is just the plain action name
 // ("记录"), not an explanation of why it is disabled.
-func pillRecordButton(p palette, info PortInfo, recording bool) (color, tip string, disabled bool) {
+func pillRecordButton(info PortInfo, recording bool) (color style.Color, tip string, disabled bool) {
 	if recording {
-		return p.warning, "停止记录", false
+		return style.Palette.Warning, "停止记录", false
 	}
 	if !info.Connected {
-		return p.dim, "记录", true
+		return colorDim, "记录", true
 	}
-	return p.muted, "开始记录", false
-}
-
-// parseHex6 parses a 6-digit hex color (no '#') into bytes; any
-// malformed value falls back to the dark theme's success green
-// rather than crashing the toolbar render.
-func parseHex6(s string) (uint8, uint8, uint8) {
-	if len(s) != 6 {
-		return 74, 222, 128
-	}
-	v, err := strconv.ParseUint(s, 16, 32)
-	if err != nil {
-		return 74, 222, 128
-	}
-	return uint8(v >> 16), uint8(v >> 8), uint8(v)
+	return style.Palette.TextMuted, "开始记录", false
 }
 
 // portDetailLabel is the muted subtitle inside the panel's port

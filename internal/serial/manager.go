@@ -341,10 +341,14 @@ func (m *Manager) GetPortInfo(id string) *PortInfo {
 }
 
 // GetPortAlias returns the alias (user-defined display name) for the given port,
-// looked up from the portProfiles map using stable hardware keys only.
-// The portID key (e.g. "ttyUSB0") is intentionally skipped here: portIDs are
+// looked up from the portProfiles map using stable hardware keys first.
+// The portID key (e.g. "ttyUSB0") is skipped in that pass: portIDs are
 // reassigned to different physical devices across reboots, so an alias stored
 // under a portID would leak to whatever device happens to land on that node next.
+// It is only used as a fallback: a port with no stable hardware identity
+// (built-in UART, custom path) keeps its alias under its node name instead —
+// see set_port_alias — and without the fallback such a port could never
+// show an alias at all.
 func (m *Manager) GetPortAlias(id string) string {
 	m.mu.RLock()
 	port, exists := m.ports[id]
@@ -367,6 +371,9 @@ func (m *Manager) GetPortAlias(id string) string {
 		if p, ok := profiles[key]; ok && p != nil && p.Alias != "" {
 			return p.Alias
 		}
+	}
+	if p, ok := profiles[id]; ok && p != nil {
+		return p.Alias
 	}
 	return ""
 }

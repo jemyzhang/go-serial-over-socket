@@ -614,18 +614,25 @@ func (ws *WebServer) handleWebSocketCommand(client *WebSocketClient, message []b
 		alias, _ := cmd["alias"].(string)
 
 		// Update or create profile entry with alias.
-		// IMPORTANT: alias is only written to stable hardware keys (ByIDName,
-		// description), NOT to the portID key (e.g. "ttyUSB0"), to prevent a
-		// future device at the same node from inheriting this alias.
+		// Alias is written to stable hardware keys (ByIDName,
+		// description), NOT to the portID key (e.g. "ttyUSB0"), to
+		// prevent a future device at the same node from inheriting
+		// this alias — EXCEPT when the port has no stable identity
+		// at all (built-in UART, custom path): then the portID key
+		// is the only place the alias can live, and skipping it
+		// dropped the rename silently while still replying
+		// success. GetPortAlias falls back to the portID key the
+		// same way, so the alias round-trips.
 		keys := ws.resolveProfileKeys(portID)
+		writeKeys := stableProfileKeys(keys, portID)
+		if len(writeKeys) == 0 {
+			writeKeys = []string{portID}
+		}
 		ws.updateConfig(func(cfg *config.Config) {
 			if cfg.PortProfiles == nil {
 				cfg.PortProfiles = make(map[string]*config.PortProfile)
 			}
-			for _, key := range keys {
-				if key == portID {
-					continue // skip portID key — not hardware-specific
-				}
+			for _, key := range writeKeys {
 				if p, ok := cfg.PortProfiles[key]; ok && p != nil {
 					p.Alias = alias
 					cfg.PortProfiles[key] = p
@@ -1332,6 +1339,19 @@ func (ws *WebServer) resolveProfileKeys(portID string) []string {
 	return []string{portID}
 }
 
+// stableProfileKeys drops the portID node name from a key list:
+// what remains identifies the hardware itself (ByIDName,
+// description). Empty when the port has no stable identity.
+func stableProfileKeys(keys []string, portID string) []string {
+	stable := make([]string, 0, len(keys))
+	for _, k := range keys {
+		if k != portID {
+			stable = append(stable, k)
+		}
+	}
+	return stable
+}
+
 // savePortProfileKeys persists a PortProfile under all keys that identify the
 // given port (ByIDName, description, portID). Existing profile data (e.g. Alias)
 // is preserved and merged with the new profile.
@@ -1341,6 +1361,7 @@ func (ws *WebServer) resolveProfileKeys(portID string) []string {
 func (ws *WebServer) savePortProfileKeys(portID string, profile *config.PortProfile) {
 	keys := ws.resolveProfileKeys(portID)
 	primaryKey := keys[0] // most stable key
+	stable := stableProfileKeys(keys, portID)
 
 	ws.updateConfig(func(cfg *config.Config) {
 		if cfg.PortProfiles == nil {
@@ -1348,23 +1369,37 @@ func (ws *WebServer) savePortProfileKeys(portID string, profile *config.PortProf
 		}
 
 		// Preserve existing alias from any existing profile under stable (non-portID) keys
-		for _, key := range keys {
-			if key == portID {
-				continue // skip portID — alias must not be inherited from it
-			}
+		preserved := false
+		for _, key := range stable {
 			if existing, ok := cfg.PortProfiles[key]; ok && existing != nil && existing.Alias != "" {
 				profile.Alias = existing.Alias
+				preserved = true
 				break
+			}
+		}
+		if !preserved && len(stable) == 0 {
+			// No stable identity: the alias lives under the portID
+			// key (see set_port_alias), so preserve it from there
+			// instead of wiping it on the next config save.
+			if existing, ok := cfg.PortProfiles[portID]; ok && existing != nil && existing.Alias != "" {
+				profile.Alias = existing.Alias
 			}
 		}
 
 		for _, key := range keys {
 			if key == portID {
-				// Save a copy WITHOUT alias under portID key so that future devices
-				// assigned to the same node (e.g. ttyUSB0) don't inherit this alias.
-				noAlias := *profile
-				noAlias.Alias = ""
-				cfg.PortProfiles[key] = &noAlias
+				if len(stable) == 0 {
+					// No stable identity: the portID key is the
+					// only place the alias (and the profile) can
+					// live, so keep it there with the alias.
+					cfg.PortProfiles[key] = profile
+				} else {
+					// Save a copy WITHOUT alias under portID key so that future devices
+					// assigned to the same node (e.g. ttyUSB0) don't inherit this alias.
+					noAlias := *profile
+					noAlias.Alias = ""
+					cfg.PortProfiles[key] = &noAlias
+				}
 			} else {
 				cfg.PortProfiles[key] = profile
 			}

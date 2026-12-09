@@ -3,6 +3,7 @@ package main
 import (
 	_ "embed"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -134,15 +135,14 @@ var (
 // needed one because its fallback-font ink rode high; the SVG
 // power icon replaced it and the nudge went away with the glyph.
 // If an icon ever looks off, measure it from a render before
-// adding one.
-func iconButton(c *ui.Context, key string, s *ui.SVG, p palette, color string) ui.Element {
-	btn := ui.Button(c.Key(key), "").Background(ui.RGBA(0, 0, 0, 0)).Border(0, ui.RGBA(0, 0, 0, 0)).TextColor(p.hex(color))
+// adding one. color is a theme token (s.Palette.TextMuted and
+// friends) or a static style.Color, so it follows the theme;
+// the hover fill is the theme's SurfaceHover, via s.Hover.
+func iconButton(key string, s *ui.SVG, color style.Color) ui.Element {
+	btn := ui.Button("").Key(key).Style(style.Background(style.RGBA(0, 0, 0, 0)), style.BorderWidth(0), style.BorderColor(style.RGBA(0, 0, 0, 0)), style.TextColor(color), style.Hover(style.Background(style.Palette.SurfaceHover)))
 	btn.Children(func() {
-		ui.Icon(c, s)
+		ui.Icon(s)
 	})
-	if btn.Hovered() {
-		btn = btn.Background(p.hex(p.hover))
-	}
 	return btn
 }
 
@@ -151,15 +151,14 @@ func iconButton(c *ui.Context, key string, s *ui.SVG, p palette, color string) u
 // SVG icon instead of a text label. No TextColor is set, so the
 // icon takes the theme's default text color, exactly as the
 // glyph it replaces did. Only the appearance-theme button uses
-// it; the rest of flatButton's callers keep text labels.
-func flatIconButton(c *ui.Context, key string, s *ui.SVG, p palette) ui.Element {
-	btn := ui.Button(c.Key(key), "").Background(p.hex(p.hover)).Border(0, ui.RGBA(0, 0, 0, 0))
+// it; the rest of flatButton's callers keep text labels. The
+// base fill is the theme's SurfaceHover and the hover fill its
+// Border, both tokens, so they follow the theme.
+func flatIconButton(key string, s *ui.SVG) ui.Element {
+	btn := ui.Button("").Key(key).Style(style.Background(style.Palette.SurfaceHover), style.BorderWidth(0), style.BorderColor(style.RGBA(0, 0, 0, 0)), style.Hover(style.Background(style.Palette.Border)))
 	btn.Children(func() {
-		ui.Icon(c, s)
+		ui.Icon(s)
 	})
-	if btn.Hovered() {
-		btn = btn.Background(p.hex(p.border))
-	}
 	return btn
 }
 
@@ -168,7 +167,13 @@ func flatIconButton(c *ui.Context, key string, s *ui.SVG, p palette) ui.Element 
 // ambient font size — it replaces ui.Text "●" one-for-one at
 // every site without resizing its row. FontSize stays unset
 // here: callers that need 12px (the recording strip) set it
-// themselves, like the Text did.
-func dotIcon(c *ui.Context, color ui.Color) ui.Element {
-	return ui.Icon(c, iconDot).TextColor(color)
+// themselves, like the Text did. color is a style.ColorValue,
+// so a caller may pass a plain style.Color or a
+// func() style.Color (e.g. the recording strip's breath,
+// reading its signal and returning a token color with .Alpha).
+// It is generic because a ColorValue is a union constraint,
+// which Go does not allow as an ordinary parameter type;
+// call sites are unchanged (the type is inferred).
+func dotIcon[V style.ColorValue](color V) ui.Element {
+	return ui.Icon(iconDot).Style(style.TextColor(color))
 }

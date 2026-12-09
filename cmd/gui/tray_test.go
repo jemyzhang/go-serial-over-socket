@@ -49,31 +49,32 @@ func TestTrayNilSafe(t *testing.T) {
 	a.refreshTrayMenu()
 }
 
-// fakeSNIHandle is a test stand-in for the Linux SNI tray.
-type fakeSNIHandle struct{ registered bool }
-
-func (f *fakeSNIHandle) stop()              {}
-func (f *fakeSNIHandle) isRegistered() bool { return f.registered }
-
 func TestShouldParkOnClose(t *testing.T) {
 	cases := []struct {
 		name     string
 		tray     *mygo.Tray
-		sni      sniTrayHandle
 		quitting bool
 		want     bool
 	}{
-		{"no tray", nil, nil, false, false},
-		{"mygo tray", &mygo.Tray{}, nil, false, true},
-		{"mygo tray quitting", &mygo.Tray{}, nil, true, false},
-		{"sni unregistered", nil, &fakeSNIHandle{registered: false}, false, false},
-		{"sni registered", nil, &fakeSNIHandle{registered: true}, false, true},
-		{"sni registered quitting", nil, &fakeSNIHandle{registered: true}, true, false},
+		{"no tray", nil, false, false},
+		{"mygo tray", &mygo.Tray{}, false, true},
+		{"mygo tray quitting", &mygo.Tray{}, true, false},
+		{"no tray quitting", nil, true, false},
 	}
 	for _, c := range cases {
-		a := &nativeApp{tray: c.tray, sniTray: c.sni, quitting: c.quitting}
+		a := &nativeApp{tray: c.tray, quitting: c.quitting}
 		if got := a.shouldParkOnClose(); got != c.want {
 			t.Errorf("%s: shouldParkOnClose() = %v, want %v", c.name, got, c.want)
 		}
 	}
 }
+
+// Note: mygo.NewTray, OnClick, SetMenu and the tray menu itself
+// cannot be exercised in headless tests — NewTray panics before
+// the app is ready and needs a real tray host (a desktop panel)
+// to show an icon. Those paths are verified on a real machine
+// only: tray icon appears, left-click restores the window (KDE /
+// waybar / quickshell; GNOME AppIndicator needs a double click,
+// single click opens the menu), the menu shows the disabled
+// status line + "显示主窗口" + separator + "退出", and with
+// SOS_GUI_NO_TRAY=1 closing the window quits instead of parking.

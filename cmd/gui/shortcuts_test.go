@@ -24,6 +24,12 @@ func splitShortcutApp(t *testing.T, srv *loopbackServer) (*nativeApp, *termSessi
 	stubLookPathFound(t)
 	stubTerminalConstructor(t)
 	app, sess := resizeTestApp(t, srv)
+	// The split state lives in signals now: create them and pin
+	// the saved layout (right/50) before mounting, so the tests
+	// below do not depend on how resizeTestApp sets it up.
+	app.ensureSignals()
+	setSig(app.splitLayoutSig, splitLayoutRight)
+	setSig(app.splitPercentSig, defaultSplitPercent)
 	return app, sess
 }
 
@@ -35,7 +41,7 @@ func TestToggleLocalTerminalShortcut(t *testing.T) {
 	srv := &loopbackServer{}
 	app, sess := splitShortcutApp(t, srv)
 	defer sess.term.Close()
-	tt := ui.NewTester(func(c *ui.Context) { app.render(c) }, 1200, 750)
+	tt := ui.NewTester(func() { app.render() }, 1200, 750)
 	tt.Frame()
 	colsFull, _ := sess.term.Size()
 	_, rowsFull := sess.term.Size()
@@ -49,14 +55,14 @@ func TestToggleLocalTerminalShortcut(t *testing.T) {
 	if app.localTerm == nil {
 		t.Fatal("Ctrl+Shift+Enter must open the local terminal")
 	}
-	if app.splitLayout != splitLayoutRight {
-		t.Errorf("splitLayout = %q, want right (the saved layout)", app.splitLayout)
+	if peekSig(app.splitLayoutSig) != splitLayoutRight {
+		t.Errorf("splitLayout = %q, want right (the saved layout)", peekSig(app.splitLayoutSig))
 	}
 	if !tt.HasText("tmux · serial-debug") {
 		t.Errorf("local pane header missing; texts = %v", tt.Texts())
 	}
-	if app.findPane != findPaneLocal {
-		t.Errorf("findPane = %d, want local (focus must follow the open)", app.findPane)
+	if peekSig(app.findPaneSig) != findPaneLocal {
+		t.Errorf("findPane = %d, want local (focus must follow the open)", peekSig(app.findPaneSig))
 	}
 	colsSplit, _ := sess.term.Size()
 	if colsSplit >= colsFull {
@@ -71,13 +77,14 @@ func TestToggleLocalTerminalShortcut(t *testing.T) {
 	if tt.HasText("tmux · serial-debug") {
 		t.Errorf("local pane header must be gone; texts = %v", tt.Texts())
 	}
-	if app.findPane != findPaneSerial {
-		t.Errorf("findPane = %d, want serial (focus must return)", app.findPane)
+	if peekSig(app.findPaneSig) != findPaneSerial {
+		t.Errorf("findPane = %d, want serial (focus must return)", peekSig(app.findPaneSig))
 	}
 	cols, _ := sess.term.Size()
 	if cols != colsFull {
 		t.Errorf("serial cols after close = %d, want %d (full width back)", cols, colsFull)
 	}
+	assertNoUntracked(t, tt)
 }
 
 // TestToggleLocalTerminalNoLeak covers the two leak paths of
@@ -88,7 +95,7 @@ func TestToggleLocalTerminalNoLeak(t *testing.T) {
 	srv := &loopbackServer{}
 	app, sess := splitShortcutApp(t, srv)
 	defer sess.term.Close()
-	tt := ui.NewTester(func(c *ui.Context) { app.render(c) }, 1200, 750)
+	tt := ui.NewTester(func() { app.render() }, 1200, 750)
 	tt.Frame()
 
 	// Serial terminal focused (AutoFocus on first appearance):
@@ -122,22 +129,23 @@ func TestToggleLocalTerminalNoLeak(t *testing.T) {
 	if !ok {
 		t.Fatalf("send button not found; texts = %v", tt.Texts())
 	}
-	tt.ClickAt(600, sendRect.Y+sendRect.H/2)
+	tt.ClickAt(ui.Point{X: 600, Y: sendRect.Y + sendRect.H/2})
 	tt.Type("AT")
-	if app.cmdInput != "AT" {
-		t.Fatalf("cmdInput = %q, want AT", app.cmdInput)
+	if peekSig(app.cmdInputSig) != "AT" {
+		t.Fatalf("cmdInput = %q, want AT", peekSig(app.cmdInputSig))
 	}
 	tt.Key(ui.Ctrl|ui.Shift, ui.KeyEnter)
 	tt.Frame()
 	if app.localTerm == nil {
 		t.Error("Ctrl+Shift+Enter from the command bar must open the local terminal")
 	}
-	if app.cmdInput != "AT" {
-		t.Errorf("cmdInput = %q, want AT (the command must stay unsent)", app.cmdInput)
+	if peekSig(app.cmdInputSig) != "AT" {
+		t.Errorf("cmdInput = %q, want AT (the command must stay unsent)", peekSig(app.cmdInputSig))
 	}
 	if got := loopbackWrites(srv); len(got) != writesBefore {
 		t.Errorf("writes = %v, want none (the command must not send)", got)
 	}
+	assertNoUntracked(t, tt)
 }
 
 // TestZoomSerialPane drives Ctrl+Shift+L on the focused serial
@@ -148,7 +156,7 @@ func TestZoomSerialPane(t *testing.T) {
 	srv := &loopbackServer{}
 	app, sess := splitShortcutApp(t, srv)
 	defer sess.term.Close()
-	tt := ui.NewTester(func(c *ui.Context) { app.render(c) }, 1200, 750)
+	tt := ui.NewTester(func() { app.render() }, 1200, 750)
 	tt.Frame()
 	colsFull, rowsFull := sess.term.Size()
 	waitReadySize(t, srv, rowsFull, colsFull)
@@ -158,6 +166,14 @@ func TestZoomSerialPane(t *testing.T) {
 		t.Fatal("openLocalTerminal must create the local terminal")
 	}
 	tt.Frame()
+	// The retained layout settles a frame late: after the
+	// first frame the serial terminal still has its full
+	// width. Wait for the split to narrow it before reading
+	// the split size.
+	waitFrames(t, tt, "split to narrow the serial terminal", func() bool {
+		c, _ := sess.term.Size()
+		return c < colsFull
+	})
 	waitFor(t, "terminal_ready after opening the split", func() bool {
 		return len(readySizes(srv)) > 1
 	})
@@ -167,16 +183,16 @@ func TestZoomSerialPane(t *testing.T) {
 		t.Fatalf("split must narrow the serial terminal, cols %d -> %d", colsFull, colsSplit)
 	}
 	// Focus the serial pane (opening the split focused local).
-	tt.ClickAt(200, 300)
+	tt.ClickAt(ui.Point{X: 200, Y: 300})
 	tt.Frame()
-	if app.findPane != findPaneSerial {
-		t.Fatalf("findPane = %d, want serial after clicking its pane", app.findPane)
+	if peekSig(app.findPaneSig) != findPaneSerial {
+		t.Fatalf("findPane = %d, want serial after clicking its pane", peekSig(app.findPaneSig))
 	}
 
 	tt.Key(ui.Ctrl|ui.Shift, ui.KeyL)
 	tt.Frame()
-	if !app.paneZoomed || app.zoomedPane != findPaneSerial {
-		t.Errorf("paneZoomed=%v zoomedPane=%d, want true/serial", app.paneZoomed, app.zoomedPane)
+	if !peekSig(app.paneZoomedSig) || peekSig(app.zoomedPaneSig) != findPaneSerial {
+		t.Errorf("paneZoomed=%v zoomedPane=%d, want true/serial", peekSig(app.paneZoomedSig), peekSig(app.zoomedPaneSig))
 	}
 	if tt.HasText("tmux · serial-debug") {
 		t.Errorf("local pane header must hide while zoomed; texts = %v", tt.Texts())
@@ -192,7 +208,7 @@ func TestZoomSerialPane(t *testing.T) {
 
 	tt.Key(ui.Ctrl|ui.Shift, ui.KeyL)
 	tt.Frame()
-	if app.paneZoomed {
+	if peekSig(app.paneZoomedSig) {
 		t.Error("second Ctrl+Shift+L must restore the split")
 	}
 	if !tt.HasText("tmux · serial-debug") {
@@ -203,6 +219,7 @@ func TestZoomSerialPane(t *testing.T) {
 		t.Errorf("restored serial Size() = %dx%d, want %dx%d", cols, rows, colsSplit, rowsSplit)
 	}
 	waitReadySize(t, srv, rows, cols)
+	assertNoUntracked(t, tt)
 }
 
 // TestZoomLocalPane drives Ctrl+Shift+L with the local pane
@@ -213,7 +230,7 @@ func TestZoomLocalPane(t *testing.T) {
 	srv := &loopbackServer{}
 	app, sess := splitShortcutApp(t, srv)
 	defer sess.term.Close()
-	tt := ui.NewTester(func(c *ui.Context) { app.render(c) }, 1200, 750)
+	tt := ui.NewTester(func() { app.render() }, 1200, 750)
 	tt.Frame()
 	colsFull, _ := sess.term.Size()
 	_, rowsFull := sess.term.Size()
@@ -226,21 +243,32 @@ func TestZoomLocalPane(t *testing.T) {
 	}
 	defer lt.term.Close()
 	tt.Frame()
+	// The retained layout settles a frame late: after the
+	// first frame the terminals still have their old sizes.
+	// Wait for the split to narrow them before reading the
+	// split sizes (otherwise the baseline below is the
+	// pre-split size and the restore check compares against
+	// a number the layout never settles on).
+	waitFrames(t, tt, "split to narrow the panes", func() bool {
+		c, _ := sess.term.Size()
+		lc, _ := lt.term.Size()
+		return c < colsFull && lc < colsFull
+	})
 	waitFor(t, "terminal_ready after opening the split", func() bool {
 		return len(readySizes(srv)) > 1
 	})
 	time.Sleep(100 * time.Millisecond)
 	colsSplit, _ := sess.term.Size()
 	localColsSplit, _ := lt.term.Size()
-	if app.findPane != findPaneLocal {
-		t.Fatalf("findPane = %d, want local (opening focuses it)", app.findPane)
+	if peekSig(app.findPaneSig) != findPaneLocal {
+		t.Fatalf("findPane = %d, want local (opening focuses it)", peekSig(app.findPaneSig))
 	}
 	readyBefore := len(readySizes(srv))
 
 	tt.Key(ui.Ctrl|ui.Shift, ui.KeyL)
 	tt.Frame()
-	if !app.paneZoomed || app.zoomedPane != findPaneLocal {
-		t.Errorf("paneZoomed=%v zoomedPane=%d, want true/local", app.paneZoomed, app.zoomedPane)
+	if !peekSig(app.paneZoomedSig) || peekSig(app.zoomedPaneSig) != findPaneLocal {
+		t.Errorf("paneZoomed=%v zoomedPane=%d, want true/local", peekSig(app.paneZoomedSig), peekSig(app.zoomedPaneSig))
 	}
 	cols, _ := lt.term.Size()
 	if cols != colsFull {
@@ -260,13 +288,14 @@ func TestZoomLocalPane(t *testing.T) {
 
 	tt.Key(ui.Ctrl|ui.Shift, ui.KeyL)
 	tt.Frame()
-	if app.paneZoomed {
+	if peekSig(app.paneZoomedSig) {
 		t.Error("second Ctrl+Shift+L must restore the split")
 	}
 	cols, _ = lt.term.Size()
 	if cols != localColsSplit {
 		t.Errorf("restored local cols = %d, want %d", cols, localColsSplit)
 	}
+	assertNoUntracked(t, tt)
 }
 
 // TestZoomSinglePaneNoop covers the no-split cases: with no
@@ -276,12 +305,12 @@ func TestZoomSinglePaneNoop(t *testing.T) {
 	srv := &loopbackServer{}
 	app, sess := splitShortcutApp(t, srv)
 	defer sess.term.Close()
-	tt := ui.NewTester(func(c *ui.Context) { app.render(c) }, 1200, 750)
+	tt := ui.NewTester(func() { app.render() }, 1200, 750)
 	tt.Frame()
 
 	tt.Key(ui.Ctrl|ui.Shift, ui.KeyL)
 	tt.Frame()
-	if app.paneZoomed {
+	if peekSig(app.paneZoomedSig) {
 		t.Error("Ctrl+Shift+L with a single pane must be a no-op")
 	}
 
@@ -290,14 +319,19 @@ func TestZoomSinglePaneNoop(t *testing.T) {
 		t.Fatal("openLocalTerminal must create the local terminal")
 	}
 	defer app.localTerm.term.Close()
-	// No serial pane: the local terminal is full-width.
+	// No serial pane: the local terminal is full-width. The
+	// selection lives in the plain field, so re-sync the
+	// selected mirror before the frame, or the view would
+	// still see the old port.
 	app.selected = ""
+	app.ensureSignals()
 	tt.Frame()
 	tt.Key(ui.Ctrl|ui.Shift, ui.KeyL)
 	tt.Frame()
-	if app.paneZoomed {
+	if peekSig(app.paneZoomedSig) {
 		t.Error("Ctrl+Shift+L with only the local pane must be a no-op")
 	}
+	assertNoUntracked(t, tt)
 }
 
 // TestClearFocusedPane drives Ctrl+Shift+K on the serial pane:
@@ -307,7 +341,7 @@ func TestClearFocusedPane(t *testing.T) {
 	srv := &loopbackServer{}
 	app, sess := splitShortcutApp(t, srv)
 	defer sess.term.Close()
-	tt := ui.NewTester(func(c *ui.Context) { app.render(c) }, 1200, 750)
+	tt := ui.NewTester(func() { app.render() }, 1200, 750)
 	tt.Frame()
 
 	// A few lines, no scrolling: the screen clears to blank.
@@ -349,6 +383,7 @@ func TestClearFocusedPane(t *testing.T) {
 	if strings.Contains(text, "line60") {
 		t.Errorf("Text() after clear must not keep the screen lines (line60); got %q", text)
 	}
+	assertNoUntracked(t, tt)
 }
 
 // TestClearFocusedPaneAltScreen covers the full-screen guard:
@@ -356,12 +391,13 @@ func TestClearFocusedPane(t *testing.T) {
 // it alone; back on the normal screen it clears.
 func TestClearFocusedPaneAltScreen(t *testing.T) {
 	app := localTestApp()
+	app.ensureSignals()
 	sess := app.ensureTerm("ttyUSB0")
 	if sess == nil {
 		t.Fatal("ensureTerm returned nil")
 	}
 	defer sess.term.Close()
-	tt := ui.NewTester(func(c *ui.Context) { app.render(c) }, 1200, 750)
+	tt := ui.NewTester(func() { app.render() }, 1200, 750)
 	tt.Frame()
 
 	app.onData("ttyUSB0", []byte("aaa\r\nbbb\r\nccc\r\n"))
@@ -383,6 +419,7 @@ func TestClearFocusedPaneAltScreen(t *testing.T) {
 	if got := strings.TrimSpace(sess.term.Text()); got != "" {
 		t.Errorf("Text() after clear on the normal screen = %q, want blank", got)
 	}
+	assertNoUntracked(t, tt)
 }
 
 // TestClearLocalPane drives Ctrl+Shift+K with the local pane
@@ -391,7 +428,7 @@ func TestClearLocalPane(t *testing.T) {
 	srv := &loopbackServer{}
 	app, sess := splitShortcutApp(t, srv)
 	defer sess.term.Close()
-	tt := ui.NewTester(func(c *ui.Context) { app.render(c) }, 1200, 750)
+	tt := ui.NewTester(func() { app.render() }, 1200, 750)
 	tt.Frame()
 
 	app.openLocalTerminal(false)
@@ -401,8 +438,8 @@ func TestClearLocalPane(t *testing.T) {
 	}
 	defer lt.term.Close()
 	tt.Frame()
-	if app.findPane != findPaneLocal {
-		t.Fatalf("findPane = %d, want local (opening focuses it)", app.findPane)
+	if peekSig(app.findPaneSig) != findPaneLocal {
+		t.Fatalf("findPane = %d, want local (opening focuses it)", peekSig(app.findPaneSig))
 	}
 	lt.term.Feed([]byte("aaa\r\nbbb\r\nccc\r\n"))
 	waitFor(t, "local output to land", func() bool {
@@ -413,6 +450,7 @@ func TestClearLocalPane(t *testing.T) {
 	if got := strings.TrimSpace(lt.term.Text()); got != "" {
 		t.Errorf("local Text() after clear = %q, want blank", got)
 	}
+	assertNoUntracked(t, tt)
 }
 
 // TestHelpOverlay drives Ctrl+Shift+? end to end: the overlay
@@ -424,7 +462,7 @@ func TestHelpOverlay(t *testing.T) {
 	srv := &loopbackServer{}
 	app, sess := splitShortcutApp(t, srv)
 	defer sess.term.Close()
-	tt := ui.NewTester(func(c *ui.Context) { app.render(c) }, 1200, 750)
+	tt := ui.NewTester(func() { app.render() }, 1200, 750)
 	tt.Frame()
 
 	app.openLocalTerminal(false)
@@ -439,7 +477,7 @@ func TestHelpOverlay(t *testing.T) {
 	// again on the same frame.
 	tt.Key(ui.Ctrl|ui.Shift, ui.KeySlash)
 	tt.Frame()
-	if !app.helpOpen {
+	if !peekSig(app.helpOpenSig) {
 		t.Fatal("Ctrl+Shift+? must open the help overlay")
 	}
 	for _, want := range []string{"快捷键", "Ctrl+Shift+Enter", "Ctrl+Shift+L", "Ctrl+Shift+K", "Ctrl+Shift+?", "Ctrl+,", "Ctrl+Shift+F", "按任意键关闭"} {
@@ -451,7 +489,7 @@ func TestHelpOverlay(t *testing.T) {
 	// A plain key closes it and leaks nowhere: the command
 	// input keeps its text, the terminal keeps its output, and
 	// nothing is sent.
-	app.cmdInput = "AT"
+	setSig(app.cmdInputSig, "AT")
 	app.onData("ttyUSB0", []byte("marker\r\n"))
 	waitFor(t, "marker to land", func() bool {
 		return strings.Contains(sess.term.Text(), "marker")
@@ -459,11 +497,11 @@ func TestHelpOverlay(t *testing.T) {
 	writesBefore := len(loopbackWrites(srv))
 	tt.Key(0, ui.KeyX)
 	tt.Frame()
-	if app.helpOpen {
+	if peekSig(app.helpOpenSig) {
 		t.Error("a plain key must close the help overlay")
 	}
-	if app.cmdInput != "AT" {
-		t.Errorf("cmdInput = %q, want AT (the key must not reach the command bar)", app.cmdInput)
+	if peekSig(app.cmdInputSig) != "AT" {
+		t.Errorf("cmdInput = %q, want AT (the key must not reach the command bar)", peekSig(app.cmdInputSig))
 	}
 	if !strings.Contains(sess.term.Text(), "marker") {
 		t.Error("the closing key must not reach the terminal")
@@ -473,19 +511,19 @@ func TestHelpOverlay(t *testing.T) {
 	}
 	// Focus returns to the terminal that had it.
 	tt.Frame()
-	if app.findPane != findPaneLocal {
-		t.Errorf("findPane = %d, want local (focus must return to the opener)", app.findPane)
+	if peekSig(app.findPaneSig) != findPaneLocal {
+		t.Errorf("findPane = %d, want local (focus must return to the opener)", peekSig(app.findPaneSig))
 	}
 
 	// Esc closes it too.
 	tt.Key(ui.Ctrl|ui.Shift, ui.KeySlash)
 	tt.Frame()
-	if !app.helpOpen {
+	if !peekSig(app.helpOpenSig) {
 		t.Fatal("Ctrl+Shift+? must reopen the help overlay")
 	}
 	tt.Key(0, ui.KeyEscape)
 	tt.Frame()
-	if app.helpOpen {
+	if peekSig(app.helpOpenSig) {
 		t.Error("Esc must close the help overlay")
 	}
 
@@ -493,34 +531,35 @@ func TestHelpOverlay(t *testing.T) {
 	// not zoom the split open behind it.
 	tt.Key(ui.Ctrl|ui.Shift, ui.KeySlash)
 	tt.Frame()
-	if !app.helpOpen {
+	if !peekSig(app.helpOpenSig) {
 		t.Fatal("Ctrl+Shift+? must reopen the help overlay")
 	}
 	tt.Key(ui.Ctrl|ui.Shift, ui.KeyL)
 	tt.Frame()
-	if app.helpOpen {
+	if peekSig(app.helpOpenSig) {
 		t.Error("Ctrl+Shift+L must close the help overlay")
 	}
-	if app.paneZoomed {
+	if peekSig(app.paneZoomedSig) {
 		t.Error("Ctrl+Shift+L while help is open must not zoom")
 	}
 
 	// A click does not close it; a key after the click still does.
 	tt.Key(ui.Ctrl|ui.Shift, ui.KeySlash)
 	tt.Frame()
-	if !app.helpOpen {
+	if !peekSig(app.helpOpenSig) {
 		t.Fatal("Ctrl+Shift+? must reopen the help overlay")
 	}
-	tt.ClickAt(50, 50)
+	tt.ClickAt(ui.Point{X: 50, Y: 50})
 	tt.Frame()
-	if !app.helpOpen {
+	if !peekSig(app.helpOpenSig) {
 		t.Error("a click must not close the help overlay")
 	}
 	tt.Key(0, ui.KeyX)
 	tt.Frame()
-	if app.helpOpen {
+	if peekSig(app.helpOpenSig) {
 		t.Error("a key after a click must still close the help overlay")
 	}
+	assertNoUntracked(t, tt)
 }
 
 // splitFocusApp builds a loopback-backed app like
@@ -534,10 +573,13 @@ func splitFocusApp(t *testing.T, srv *loopbackServer) (*nativeApp, *termSession,
 	localConn := newPortConn(sender, "local")
 	old := newTerminalFunc
 	newTerminalFunc = func(o terminal.Options) (*terminal.Terminal, error) {
-		return terminal.New(terminal.Options{Conn: localConn, OnSearch: o.OnSearch})
+		return terminal.New(terminal.Options{Conn: localConn, OnSearch: o.OnSearch, OnKey: o.OnKey})
 	}
 	t.Cleanup(func() { newTerminalFunc = old })
 	app, sess := resizeTestApp(t, srv)
+	app.ensureSignals()
+	setSig(app.splitLayoutSig, splitLayoutRight)
+	setSig(app.splitPercentSig, defaultSplitPercent)
 	return app, sess, sender
 }
 
@@ -548,7 +590,7 @@ func TestFocusPaneJump(t *testing.T) {
 	srv := &loopbackServer{}
 	app, sess := splitShortcutApp(t, srv)
 	defer sess.term.Close()
-	tt := ui.NewTester(func(c *ui.Context) { app.render(c) }, 1200, 750)
+	tt := ui.NewTester(func() { app.render() }, 1200, 750)
 	tt.Frame()
 
 	app.openLocalTerminal(false)
@@ -558,20 +600,21 @@ func TestFocusPaneJump(t *testing.T) {
 	}
 	defer lt.term.Close()
 	tt.Frame()
-	if app.findPane != findPaneLocal {
-		t.Fatalf("findPane = %d, want local (opening focuses it)", app.findPane)
+	if peekSig(app.findPaneSig) != findPaneLocal {
+		t.Fatalf("findPane = %d, want local (opening focuses it)", peekSig(app.findPaneSig))
 	}
 
 	tt.Key(ui.Ctrl|ui.Shift, ui.KeyBracketLeft)
 	tt.Frame()
-	if app.findPane != findPaneSerial {
-		t.Errorf("findPane after [ = %d, want serial", app.findPane)
+	if peekSig(app.findPaneSig) != findPaneSerial {
+		t.Errorf("findPane after [ = %d, want serial", peekSig(app.findPaneSig))
 	}
 	tt.Key(ui.Ctrl|ui.Shift, ui.KeyBracketRight)
 	tt.Frame()
-	if app.findPane != findPaneLocal {
-		t.Errorf("findPane after ] = %d, want local", app.findPane)
+	if peekSig(app.findPaneSig) != findPaneLocal {
+		t.Errorf("findPane after ] = %d, want local", peekSig(app.findPaneSig))
 	}
+	assertNoUntracked(t, tt)
 }
 
 // TestFocusPaneJumpNoop covers the silent no-ops: already on
@@ -580,26 +623,26 @@ func TestFocusPaneJumpNoop(t *testing.T) {
 	srv := &loopbackServer{}
 	app, sess := splitShortcutApp(t, srv)
 	defer sess.term.Close()
-	tt := ui.NewTester(func(c *ui.Context) { app.render(c) }, 1200, 750)
+	tt := ui.NewTester(func() { app.render() }, 1200, 750)
 	tt.Frame()
 
 	// Single pane (no local terminal): neither key does
 	// anything — no local terminal appears, focus stays.
-	if app.findPane != findPaneSerial {
-		t.Fatalf("findPane = %d, want serial initially", app.findPane)
+	if peekSig(app.findPaneSig) != findPaneSerial {
+		t.Fatalf("findPane = %d, want serial initially", peekSig(app.findPaneSig))
 	}
 	tt.Key(ui.Ctrl|ui.Shift, ui.KeyBracketRight)
 	tt.Frame()
 	if app.localTerm != nil {
 		t.Error("] with a single pane must not open the local terminal")
 	}
-	if app.findPane != findPaneSerial {
-		t.Errorf("findPane after ] = %d, want serial (unchanged)", app.findPane)
+	if peekSig(app.findPaneSig) != findPaneSerial {
+		t.Errorf("findPane after ] = %d, want serial (unchanged)", peekSig(app.findPaneSig))
 	}
 	tt.Key(ui.Ctrl|ui.Shift, ui.KeyBracketLeft)
 	tt.Frame()
-	if app.findPane != findPaneSerial {
-		t.Errorf("findPane after [ = %d, want serial (unchanged)", app.findPane)
+	if peekSig(app.findPaneSig) != findPaneSerial {
+		t.Errorf("findPane after [ = %d, want serial (unchanged)", peekSig(app.findPaneSig))
 	}
 
 	// Already on the target pane: ] on local, [ on serial.
@@ -610,39 +653,42 @@ func TestFocusPaneJumpNoop(t *testing.T) {
 	}
 	defer lt.term.Close()
 	tt.Frame()
-	if app.findPane != findPaneLocal {
-		t.Fatalf("findPane = %d, want local (opening focuses it)", app.findPane)
+	if peekSig(app.findPaneSig) != findPaneLocal {
+		t.Fatalf("findPane = %d, want local (opening focuses it)", peekSig(app.findPaneSig))
 	}
 	tt.Key(ui.Ctrl|ui.Shift, ui.KeyBracketRight)
 	tt.Frame()
-	if app.findPane != findPaneLocal {
-		t.Errorf("findPane after ] on local = %d, want local (unchanged)", app.findPane)
+	if peekSig(app.findPaneSig) != findPaneLocal {
+		t.Errorf("findPane after ] on local = %d, want local (unchanged)", peekSig(app.findPaneSig))
 	}
 	tt.Key(ui.Ctrl|ui.Shift, ui.KeyBracketLeft)
 	tt.Frame()
-	if app.findPane != findPaneSerial {
-		t.Fatalf("findPane after [ = %d, want serial", app.findPane)
+	if peekSig(app.findPaneSig) != findPaneSerial {
+		t.Fatalf("findPane after [ = %d, want serial", peekSig(app.findPaneSig))
 	}
 	tt.Key(ui.Ctrl|ui.Shift, ui.KeyBracketLeft)
 	tt.Frame()
-	if app.findPane != findPaneSerial {
-		t.Errorf("findPane after [ on serial = %d, want serial (unchanged)", app.findPane)
+	if peekSig(app.findPaneSig) != findPaneSerial {
+		t.Errorf("findPane after [ on serial = %d, want serial (unchanged)", peekSig(app.findPaneSig))
 	}
 
 	// Only the local pane (no serial port selected): [ has no
-	// target, ] is already there.
+	// target, ] is already there. Re-sync the selected mirror
+	// after clearing the plain field, as in TestZoomSinglePaneNoop.
 	app.selected = ""
+	app.ensureSignals()
 	tt.Frame()
 	tt.Key(ui.Ctrl|ui.Shift, ui.KeyBracketLeft)
 	tt.Frame()
-	if app.findPane != findPaneLocal {
-		t.Errorf("findPane after [ with no serial pane = %d, want local (unchanged)", app.findPane)
+	if peekSig(app.findPaneSig) != findPaneLocal {
+		t.Errorf("findPane after [ with no serial pane = %d, want local (unchanged)", peekSig(app.findPaneSig))
 	}
 	tt.Key(ui.Ctrl|ui.Shift, ui.KeyBracketRight)
 	tt.Frame()
-	if app.findPane != findPaneLocal {
-		t.Errorf("findPane after ] with no serial pane = %d, want local (unchanged)", app.findPane)
+	if peekSig(app.findPaneSig) != findPaneLocal {
+		t.Errorf("findPane after ] with no serial pane = %d, want local (unchanged)", peekSig(app.findPaneSig))
 	}
+	assertNoUntracked(t, tt)
 }
 
 // TestFocusPaneJumpBelowLayout drives Ctrl+Shift+[ / ] in the
@@ -653,7 +699,7 @@ func TestFocusPaneJumpBelowLayout(t *testing.T) {
 	app, sess := splitShortcutApp(t, srv)
 	defer sess.term.Close()
 	app.setSplitLayout(splitLayoutBelow)
-	tt := ui.NewTester(func(c *ui.Context) { app.render(c) }, 1200, 750)
+	tt := ui.NewTester(func() { app.render() }, 1200, 750)
 	tt.Frame()
 
 	app.openLocalTerminal(false)
@@ -663,23 +709,24 @@ func TestFocusPaneJumpBelowLayout(t *testing.T) {
 	}
 	defer lt.term.Close()
 	tt.Frame()
-	if app.findPane != findPaneLocal {
-		t.Fatalf("findPane = %d, want local (opening focuses it)", app.findPane)
+	if peekSig(app.findPaneSig) != findPaneLocal {
+		t.Fatalf("findPane = %d, want local (opening focuses it)", peekSig(app.findPaneSig))
 	}
 
 	tt.Key(ui.Ctrl|ui.Shift, ui.KeyBracketLeft)
 	tt.Frame()
-	if app.findPane != findPaneSerial {
-		t.Errorf("findPane after [ = %d, want serial (above)", app.findPane)
+	if peekSig(app.findPaneSig) != findPaneSerial {
+		t.Errorf("findPane after [ = %d, want serial (above)", peekSig(app.findPaneSig))
 	}
 	tt.Key(ui.Ctrl|ui.Shift, ui.KeyBracketRight)
 	tt.Frame()
-	if app.findPane != findPaneLocal {
-		t.Errorf("findPane after ] = %d, want local (below)", app.findPane)
+	if peekSig(app.findPaneSig) != findPaneLocal {
+		t.Errorf("findPane after ] = %d, want local (below)", peekSig(app.findPaneSig))
 	}
-	if app.splitLayout != splitLayoutBelow {
-		t.Errorf("splitLayout = %q, want below (the jump must not change it)", app.splitLayout)
+	if peekSig(app.splitLayoutSig) != splitLayoutBelow {
+		t.Errorf("splitLayout = %q, want below (the jump must not change it)", peekSig(app.splitLayoutSig))
 	}
+	assertNoUntracked(t, tt)
 }
 
 // TestFocusPaneJumpNoLeak covers the three leak paths of
@@ -691,7 +738,7 @@ func TestFocusPaneJumpNoLeak(t *testing.T) {
 	srv := &loopbackServer{}
 	app, sess, sender := splitFocusApp(t, srv)
 	defer sess.term.Close()
-	tt := ui.NewTester(func(c *ui.Context) { app.render(c) }, 1200, 750)
+	tt := ui.NewTester(func() { app.render() }, 1200, 750)
 	tt.Frame()
 
 	app.openLocalTerminal(false)
@@ -705,15 +752,15 @@ func TestFocusPaneJumpNoLeak(t *testing.T) {
 	// Serial focused: ] jumps to local, sends nothing.
 	tt.Key(ui.Ctrl|ui.Shift, ui.KeyBracketLeft)
 	tt.Frame()
-	if app.findPane != findPaneSerial {
-		t.Fatalf("findPane = %d, want serial before the leak check", app.findPane)
+	if peekSig(app.findPaneSig) != findPaneSerial {
+		t.Fatalf("findPane = %d, want serial before the leak check", peekSig(app.findPaneSig))
 	}
 	writesBefore := len(loopbackWrites(srv))
 	connectsBefore := loopbackCommandCount(srv, "connect_port")
 	tt.Key(ui.Ctrl|ui.Shift, ui.KeyBracketRight)
 	tt.Frame()
-	if app.findPane != findPaneLocal {
-		t.Errorf("findPane after ] = %d, want local", app.findPane)
+	if peekSig(app.findPaneSig) != findPaneLocal {
+		t.Errorf("findPane after ] = %d, want local", peekSig(app.findPaneSig))
 	}
 	if got := len(loopbackWrites(srv)); got != writesBefore {
 		t.Errorf("writes after ] = %d, want %d (nothing to the device)", got, writesBefore)
@@ -728,8 +775,8 @@ func TestFocusPaneJumpNoLeak(t *testing.T) {
 	localBefore := fakeWrites(sender)
 	tt.Key(ui.Ctrl|ui.Shift, ui.KeyBracketLeft)
 	tt.Frame()
-	if app.findPane != findPaneSerial {
-		t.Errorf("findPane after [ = %d, want serial", app.findPane)
+	if peekSig(app.findPaneSig) != findPaneSerial {
+		t.Errorf("findPane after [ = %d, want serial", peekSig(app.findPaneSig))
 	}
 	if got := fakeWrites(sender); got != localBefore {
 		t.Errorf("local sender writes after [ = %q, want %q (nothing to the shell)", got, localBefore)
@@ -741,23 +788,24 @@ func TestFocusPaneJumpNoLeak(t *testing.T) {
 	if !ok {
 		t.Fatalf("send button not found; texts = %v", tt.Texts())
 	}
-	tt.ClickAt(600, sendRect.Y+sendRect.H/2)
+	tt.ClickAt(ui.Point{X: 600, Y: sendRect.Y + sendRect.H/2})
 	tt.Type("AT")
-	if app.cmdInput != "AT" {
-		t.Fatalf("cmdInput = %q, want AT", app.cmdInput)
+	if peekSig(app.cmdInputSig) != "AT" {
+		t.Fatalf("cmdInput = %q, want AT", peekSig(app.cmdInputSig))
 	}
 	writesBefore = len(loopbackWrites(srv))
 	tt.Key(ui.Ctrl|ui.Shift, ui.KeyBracketRight)
 	tt.Frame()
-	if app.findPane != findPaneLocal {
-		t.Errorf("findPane after ] from the command bar = %d, want local", app.findPane)
+	if peekSig(app.findPaneSig) != findPaneLocal {
+		t.Errorf("findPane after ] from the command bar = %d, want local", peekSig(app.findPaneSig))
 	}
-	if app.cmdInput != "AT" {
-		t.Errorf("cmdInput = %q, want AT (the command must stay unsent)", app.cmdInput)
+	if peekSig(app.cmdInputSig) != "AT" {
+		t.Errorf("cmdInput = %q, want AT (the command must stay unsent)", peekSig(app.cmdInputSig))
 	}
 	if got := len(loopbackWrites(srv)); got != writesBefore {
 		t.Errorf("writes = %d, want %d (the command must not send)", got, writesBefore)
 	}
+	assertNoUntracked(t, tt)
 }
 
 // TestFocusPaneJumpHelpOpen drives Ctrl+Shift+[ / ] with the
@@ -767,7 +815,7 @@ func TestFocusPaneJumpHelpOpen(t *testing.T) {
 	srv := &loopbackServer{}
 	app, sess := splitShortcutApp(t, srv)
 	defer sess.term.Close()
-	tt := ui.NewTester(func(c *ui.Context) { app.render(c) }, 1200, 750)
+	tt := ui.NewTester(func() { app.render() }, 1200, 750)
 	tt.Frame()
 
 	app.openLocalTerminal(false)
@@ -777,37 +825,38 @@ func TestFocusPaneJumpHelpOpen(t *testing.T) {
 	}
 	defer lt.term.Close()
 	tt.Frame()
-	if app.findPane != findPaneLocal {
-		t.Fatalf("findPane = %d, want local before help", app.findPane)
+	if peekSig(app.findPaneSig) != findPaneLocal {
+		t.Fatalf("findPane = %d, want local before help", peekSig(app.findPaneSig))
 	}
 
 	tt.Key(ui.Ctrl|ui.Shift, ui.KeySlash)
 	tt.Frame()
-	if !app.helpOpen {
+	if !peekSig(app.helpOpenSig) {
 		t.Fatal("Ctrl+Shift+? must open the help overlay")
 	}
 	tt.Key(ui.Ctrl|ui.Shift, ui.KeyBracketLeft)
 	tt.Frame()
-	if app.helpOpen {
+	if peekSig(app.helpOpenSig) {
 		t.Error("[ must close the help overlay")
 	}
-	if app.findPane != findPaneLocal {
-		t.Errorf("findPane after [ = %d, want local (no jump)", app.findPane)
+	if peekSig(app.findPaneSig) != findPaneLocal {
+		t.Errorf("findPane after [ = %d, want local (no jump)", peekSig(app.findPaneSig))
 	}
 
 	tt.Key(ui.Ctrl|ui.Shift, ui.KeySlash)
 	tt.Frame()
-	if !app.helpOpen {
+	if !peekSig(app.helpOpenSig) {
 		t.Fatal("Ctrl+Shift+? must reopen the help overlay")
 	}
 	tt.Key(ui.Ctrl|ui.Shift, ui.KeyBracketRight)
 	tt.Frame()
-	if app.helpOpen {
+	if peekSig(app.helpOpenSig) {
 		t.Error("] must close the help overlay")
 	}
-	if app.findPane != findPaneLocal {
-		t.Errorf("findPane after ] = %d, want local (no jump)", app.findPane)
+	if peekSig(app.findPaneSig) != findPaneLocal {
+		t.Errorf("findPane after ] = %d, want local (no jump)", peekSig(app.findPaneSig))
 	}
+	assertNoUntracked(t, tt)
 }
 
 // TestFocusPaneJumpUnzooms covers the zoomed split: jumping
@@ -818,7 +867,7 @@ func TestFocusPaneJumpUnzooms(t *testing.T) {
 	srv := &loopbackServer{}
 	app, sess := splitShortcutApp(t, srv)
 	defer sess.term.Close()
-	tt := ui.NewTester(func(c *ui.Context) { app.render(c) }, 1200, 750)
+	tt := ui.NewTester(func() { app.render() }, 1200, 750)
 	tt.Frame()
 
 	app.openLocalTerminal(false)
@@ -828,26 +877,27 @@ func TestFocusPaneJumpUnzooms(t *testing.T) {
 	}
 	defer lt.term.Close()
 	tt.Frame()
-	tt.ClickAt(200, 300)
+	tt.ClickAt(ui.Point{X: 200, Y: 300})
 	tt.Frame()
-	if app.findPane != findPaneSerial {
-		t.Fatalf("findPane = %d, want serial after clicking its pane", app.findPane)
+	if peekSig(app.findPaneSig) != findPaneSerial {
+		t.Fatalf("findPane = %d, want serial after clicking its pane", peekSig(app.findPaneSig))
 	}
 	tt.Key(ui.Ctrl|ui.Shift, ui.KeyL)
 	tt.Frame()
-	if !app.paneZoomed || app.zoomedPane != findPaneSerial {
-		t.Fatalf("paneZoomed=%v zoomedPane=%d, want true/serial", app.paneZoomed, app.zoomedPane)
+	if !peekSig(app.paneZoomedSig) || peekSig(app.zoomedPaneSig) != findPaneSerial {
+		t.Fatalf("paneZoomed=%v zoomedPane=%d, want true/serial", peekSig(app.paneZoomedSig), peekSig(app.zoomedPaneSig))
 	}
 
 	tt.Key(ui.Ctrl|ui.Shift, ui.KeyBracketRight)
 	tt.Frame()
-	if app.paneZoomed {
+	if peekSig(app.paneZoomedSig) {
 		t.Error("] to the hidden pane must restore the split")
 	}
 	if !tt.HasText("tmux · serial-debug") {
 		t.Errorf("local pane header must be back; texts = %v", tt.Texts())
 	}
-	if app.findPane != findPaneLocal {
-		t.Errorf("findPane after ] = %d, want local", app.findPane)
+	if peekSig(app.findPaneSig) != findPaneLocal {
+		t.Errorf("findPane after ] = %d, want local", peekSig(app.findPaneSig))
 	}
+	assertNoUntracked(t, tt)
 }

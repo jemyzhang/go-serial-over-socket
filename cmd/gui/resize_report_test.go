@@ -41,12 +41,18 @@ func resizeTestApp(t *testing.T, srv *loopbackServer) (*nativeApp, *termSession)
 	app.terms = map[string]*termSession{}
 	app.drafts = map[string]*portDraft{}
 	app.status = "服务连接成功"
-	app.splitLayout = splitLayoutRight
-	app.splitPercent = defaultSplitPercent
+	app.ensureSignals()
+	setSig(app.splitLayoutSig, splitLayoutRight)
+	setSig(app.splitPercentSig, defaultSplitPercent)
 	sess := app.ensureTerm("ttyUSB0")
 	if sess == nil {
 		t.Fatal("ensureTerm returned nil")
 	}
+	// ensureTerm runs after the sync above, so re-sync: the
+	// render's mirrors must list the new terminal, or the
+	// view shows "未选择串口" and the terminal never gets a
+	// layout size. (Render no longer syncs at mount.)
+	app.ensureSignals()
 	return app, sess
 }
 
@@ -76,9 +82,18 @@ func TestSerialResizeReport(t *testing.T) {
 		t.Fatalf("dial terminal_ready = %v, want [{24 80}]", got)
 	}
 
-	tt := ui.NewTester(func(c *ui.Context) { app.render(c) }, 1200, 750)
+	tt := ui.NewTester(func() { app.render() }, 1200, 750)
 	tt.Frame()
-	// The first paint's Resize reports the real size.
+	// The first paint's Resize reports the real size. The
+	// retained layout settles a frame late: after the first
+	// frame the terminal still carries the dial's 80x24, and
+	// waiting for a ready with that size would pass vacuously
+	// on the dial's own entry. Wait for the layout to resize
+	// it first.
+	waitFrames(t, tt, "layout to resize the terminal", func() bool {
+		c, r := sess.term.Size()
+		return c != 80 || r != 24
+	})
 	cols, rows := sess.term.Size()
 	waitReadySize(t, srv, rows, cols)
 	if got := readySizes(srv); len(got) != 2 {
@@ -121,6 +136,10 @@ func TestSerialResizeReport(t *testing.T) {
 	if got := readySizes(srv); len(got) != 3 {
 		t.Errorf("repeated size must not be resent, terminal_ready = %v", got)
 	}
+
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Errorf("untracked reads: %v", u)
+	}
 }
 
 // TestSerialResizeSplitRegression is the reported bug: opening
@@ -132,7 +151,7 @@ func TestSerialResizeSplitRegression(t *testing.T) {
 	stubTerminalConstructor(t)
 	app, sess := resizeTestApp(t, srv)
 
-	tt := ui.NewTester(func(c *ui.Context) { app.render(c) }, 1200, 750)
+	tt := ui.NewTester(func() { app.render() }, 1200, 750)
 	tt.Frame()
 	cols, rows := sess.term.Size()
 	waitReadySize(t, srv, rows, cols)
@@ -143,6 +162,11 @@ func TestSerialResizeSplitRegression(t *testing.T) {
 	if app.localTerm == nil {
 		t.Fatal("openLocalTerminal must create the local terminal")
 	}
+	// Two frames: the first rebuilds the split, the second lays the
+	// narrowed pane out — only then does the plugin report the new
+	// size (retained mode settles a frame later than the old
+	// per-frame render did).
+	tt.Frame()
 	tt.Frame()
 	waitFor(t, "terminal_ready after opening the split", func() bool {
 		return len(readySizes(srv)) > before
@@ -160,6 +184,7 @@ func TestSerialResizeSplitRegression(t *testing.T) {
 	before = len(readySizes(srv))
 	app.closeLocalTerminal()
 	tt.Frame()
+	tt.Frame()
 	waitFor(t, "terminal_ready after closing the split", func() bool {
 		return len(readySizes(srv)) > before
 	})
@@ -171,7 +196,8 @@ func TestSerialResizeSplitRegression(t *testing.T) {
 
 	// Window resize: same treatment.
 	before = len(readySizes(srv))
-	tt.SetSize(800, 600)
+	tt.Resize(800, 600)
+	tt.Frame()
 	tt.Frame()
 	waitFor(t, "terminal_ready after window resize", func() bool {
 		return len(readySizes(srv)) > before
@@ -180,5 +206,9 @@ func TestSerialResizeSplitRegression(t *testing.T) {
 	cols, rows = sess.term.Size()
 	if got := readySizes(srv); got[len(got)-1] != [2]int{rows, cols} {
 		t.Errorf("last terminal_ready after window resize = %v, want [%d %d]", got[len(got)-1], rows, cols)
+	}
+
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Errorf("untracked reads: %v", u)
 	}
 }
