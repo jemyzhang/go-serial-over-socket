@@ -81,7 +81,7 @@ func (a *nativeApp) isRecording(portID string) bool {
 // that port is recording. Bytes are written verbatim — no ANSI
 // processing, no framing — and counted as written. A write failure
 // ends the recording (file closed, entry dropped) and reports once
-// on the status line; later frames for the port are then dropped
+// as a toast; later frames for the port are then dropped
 // like any non-recording port's.
 func (a *nativeApp) writeRecording(portID string, data []byte) {
 	a.recMu.Lock()
@@ -105,8 +105,8 @@ func (a *nativeApp) writeRecording(portID string, data []byte) {
 
 // closeAllRecordings flushes and closes every local record file.
 // Used on quit; it returns one error per file that failed to flush
-// or close, so the caller can retain them — the status line is gone
-// by then, and silently dropping them would hide lost data.
+// or close, so the caller can retain them — no toast can show at
+// quit time, and silently dropping them would hide lost data.
 func (a *nativeApp) closeAllRecordings() []error {
 	a.recMu.Lock()
 	recs := make([]*localRecording, 0, len(a.recordings))

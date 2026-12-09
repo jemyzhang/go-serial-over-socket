@@ -84,7 +84,7 @@ func startLocalChecked(port int) (localServer, error) {
 // reads o.Page.DevTools for every window) honors the flag.
 func (a *nativeApp) windowOptions() mygo.WindowOptions {
 	return mygo.WindowOptions{
-		Title:  "sos-gui",
+		Title:  "GoSerialOverSocket",
 		Width:  1200,
 		Height: 750,
 		Page:   mygo.PageOptions{DevTools: mygo.DevToolsDisabled},
@@ -98,7 +98,7 @@ func main() {
 	flag.Parse()
 
 	if *showVersion {
-		version.Print("Serial Over Socket GUI (Go Version)")
+		version.Print("GoSerialOverSocket")
 		return
 	}
 

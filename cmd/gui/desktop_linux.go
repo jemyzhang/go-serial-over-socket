@@ -46,7 +46,7 @@ func desktopEntryContents(execPath string) string {
 	return "[Desktop Entry]\n" +
 		"Type=Application\n" +
 		"Version=1.0\n" +
-		"Name=sos gui\n" +
+		"Name=GoSerialOverSocket\n" +
 		"Comment=Serial over Socket 桌面客户端\n" +
 		"Exec=" + strconv.Quote(execPath) + "\n" +
 		"Icon=sos-gui\n" +
@@ -149,8 +149,8 @@ func (a *nativeApp) maybePromptDesktopInstall() {
 	}
 	res, err := ask(mygo.MessageOptions{
 		Type:            mygo.MessageQuestion,
-		Title:           "把 sos gui 加到应用菜单？",
-		Message:         "安装桌面启动项后，可以从应用菜单直接启动 sos gui。",
+		Title:           "把 GoSerialOverSocket 加到应用菜单？",
+		Message:         "安装桌面启动项后，可以从应用菜单直接启动 GoSerialOverSocket。",
 		Detail:          "写入 " + desktopEntryPath(),
 		Buttons:         []string{"安装", "以后再说"},
 		CheckboxLabel:   "不再提示",

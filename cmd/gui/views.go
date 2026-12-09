@@ -627,3 +627,41 @@ func (a *nativeApp) appearanceTab() {
 		})
 	})
 }
+
+// repoURL is the project's home: the About section links here,
+// and the version links to its commit page.
+const repoURL = "https://github.com/jemyzhang/go-serial-over-socket"
+
+// aboutTab renders the About section: version, links, copyright
+// and the framework it is built with. The version links to its
+// commit on GitHub when the commit is known, so a branch build
+// is identifiable at a glance.
+func (a *nativeApp) aboutTab() {
+	// No card around this: the section is a few plain lines
+	// and links, kept flat on purpose (2026-12-09). No title
+	// of its own either: the section header already says it,
+	// so a third "关于" here would stack the word three times.
+	ui.Column().Style(s.Gap(8)).Children(func() {
+		ui.Row().Style(s.Gap(8), s.Wrap(true)).Children(func() {
+			ui.Text("版本").Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
+			if commit := displayCommit(); commit != "" {
+				ui.Link(versionString(), repoURL+"/commit/"+commit)
+			} else {
+				ui.Text(versionString())
+			}
+		})
+		ui.Row().Style(s.Gap(8), s.Wrap(true)).Children(func() {
+			ui.Text("GitHub").Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
+			ui.Link("github.com/jemyzhang/go-serial-over-socket", repoURL)
+		})
+		ui.Row().Style(s.Gap(8), s.Wrap(true)).Children(func() {
+			ui.Text("版权").Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
+			ui.Text("MIT License，Copyright 2026 Jemy Zhang")
+		})
+		ui.Row().Style(s.Gap(8), s.Wrap(true)).Children(func() {
+			ui.Text("MyGo").Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
+			ui.Text("Built with MyGo " + guiMyGoVersion)
+			ui.Link("mygo.run", "https://mygo.run")
+		})
+	})
+}

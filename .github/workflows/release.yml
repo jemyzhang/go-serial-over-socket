@@ -50,7 +50,7 @@ jobs:
 
           echo "Building sos-gui with version ${VERSION}..."
           go build -ldflags "${LDFLAGS}" -o dist/sos-gui ./cmd/gui
-          ./dist/sos-gui -v | grep -qi "Serial Over Socket" || { echo "sos-gui banner check failed"; exit 1; }
+          ./dist/sos-gui -v | grep -qi "GoSerialOverSocket" || { echo "sos-gui banner check failed"; exit 1; }
 
       - name: Package Release Assets
         run: |

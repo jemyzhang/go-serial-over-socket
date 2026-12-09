@@ -52,7 +52,9 @@ import (
 // condition) and drawn with ui.Icon, which paints the SVG's shapes
 // in the current text color: the artwork's own colors are ignored,
 // so the same icon works in both themes. What stays a text glyph:
-// the find-bar ↑/↓ and the local pane's >_.
+// the find-bar ↑/↓ and the local pane's >_. Info (the About
+// section's tab) is a new reconstruction in the same style — 24
+// viewBox, stroke 1.5 — not Jemy's artwork: circle + "i".
 
 //go:embed icons/close.svg
 var iconCloseSVG []byte
@@ -102,6 +104,9 @@ var iconDaySVG []byte
 //go:embed icons/night.svg
 var iconNightSVG []byte
 
+//go:embed icons/info.svg
+var iconInfoSVG []byte
+
 var (
 	iconClose      = ui.MustParseSVG(iconCloseSVG)
 	iconPlus       = ui.MustParseSVG(iconPlusSVG)
@@ -119,6 +124,7 @@ var (
 	iconRecord     = ui.MustParseSVG(iconRecordSVG)
 	iconDay        = ui.MustParseSVG(iconDaySVG)
 	iconNight      = ui.MustParseSVG(iconNightSVG)
+	iconInfo       = ui.MustParseSVG(iconInfoSVG)
 )
 
 // iconButton is quietButton's SVG sibling: the same plain button

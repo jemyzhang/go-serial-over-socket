@@ -42,7 +42,7 @@ func TestDesktopEntryInstall(t *testing.T) {
 	if err != nil {
 		t.Fatalf("entry not written: %v", err)
 	}
-	if !strings.Contains(string(data), "Name=sos gui") || !strings.Contains(string(data), "Exec=") {
+	if !strings.Contains(string(data), "Name=GoSerialOverSocket") || !strings.Contains(string(data), "Exec=") {
 		t.Fatalf("entry content off:\n%s", data)
 	}
 	icon, err := os.ReadFile(filepath.Join(home, ".local", "share", "icons", "hicolor", "192x192", "apps", "sos-gui.png"))

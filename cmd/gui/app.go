@@ -34,6 +34,7 @@ const (
 	settingsTabHistory    = "history"
 	settingsTabSync       = "sync"
 	settingsTabAppearance = "appearance"
+	settingsTabAbout      = "about"
 )
 
 // sectionDef is one numbered settings-panel section: the number
@@ -60,6 +61,7 @@ var settingsSections = []sectionDef{
 	{settingsTabHistory, "历史", "02", "命令历史", "已保存的命令记录，可直接发送到串口、行内编辑、删除、导出或导入。", iconHistory},
 	{settingsTabSync, "同步", "03", "WebDAV 同步", "WebDAV 同步配置与连接测试。", iconWebDAV},
 	{settingsTabAppearance, "外观", "04", "外观与终端行为", "界面深浅主题、终端配色、系统字体与字号，以及回滚行数、选中即复制与本地终端复用器。", iconAppearance},
+	{settingsTabAbout, "关于", "05", "关于", "版本、GitHub 链接、版权与 MyGo 信息。", iconInfo},
 }
 
 // matchSectionText is the panel search predicate: empty query
@@ -154,7 +156,16 @@ type nativeApp struct {
 	settings Settings
 	fontFams []string
 
+	// status is the last operational message, kept as a plain
+	// record for the reconnect note (previousStatus) and for
+	// replaceStaleStatus's exact-text compare. It is no longer
+	// displayed anywhere: the message shows as a toast (see
+	// toastQueue), and the bottom status line is gone.
 	status string
+	// toastQueue holds status toasts waiting for the UI thread:
+	// setStatus appends from any goroutine, syncSignals drains
+	// it via Context.AddToast. Guarded by mu, like status.
+	toastQueue []ui.Toast
 
 	// Terminal view. termFocusPending / localFocusPending ask
 	// the next pane build to give the terminal the keyboard
@@ -407,7 +418,6 @@ type nativeApp struct {
 	portListSig  *ui.Signal[[]PortInfo]
 	selectedSig  *ui.Signal[string]
 	settingsSig  *ui.Signal[Settings]
-	statusSig    *ui.Signal[string]
 	wsConnSig    *ui.Signal[bool]
 	historySig   *ui.Signal[[]HistoryEntry]
 	termsSig     *ui.Signal[map[string]*termSession]
@@ -610,9 +620,6 @@ func (a *nativeApp) ensureSignalStructs() {
 	if a.settingsSig == nil {
 		a.settingsSig = ui.NewSignal(Settings{})
 	}
-	if a.statusSig == nil {
-		a.statusSig = newS()
-	}
 	if a.wsConnSig == nil {
 		a.wsConnSig = newB()
 	}
@@ -790,6 +797,7 @@ func (a *nativeApp) onWSDisconnect(client *wsClient) {
 		status += "；备份结果未知，请查看备份列表"
 	}
 	a.status = status
+	a.toastQueue = append(a.toastQueue, statusToast(status))
 	a.mu.Unlock()
 	a.invalidate()
 }
@@ -804,7 +812,6 @@ func (a *nativeApp) syncSignals() {
 	portIDs := append([]string(nil), a.portIDs...)
 	selected := a.selected
 	settings := a.settings
-	status := a.status
 	wsConn := a.wsConnected
 	history := append([]HistoryEntry(nil), a.history...)
 	terms := make(map[string]*termSession, len(a.terms))
@@ -819,6 +826,18 @@ func (a *nativeApp) syncSignals() {
 	wdListLoading := a.wdListLoading
 	wdListLoaded := a.wdListLoaded
 	wdListErr := a.wdListErr
+	// Toasts queued by setStatus (any goroutine) are taken
+	// here, on the UI thread: Context.AddToast runs on the UI
+	// thread, and this is where the invalidate post lands.
+	// Before mount there is no context yet, so the queue waits
+	// for the next sync instead of being dropped.
+	a.ctxMu.Lock()
+	toastCtx := a.ctx
+	a.ctxMu.Unlock()
+	toasts := a.toastQueue
+	if toastCtx != nil {
+		a.toastQueue = nil
+	}
 	a.mu.Unlock()
 	portList := make([]PortInfo, 0, len(portIDs))
 	for _, id := range portIDs {
@@ -834,9 +853,6 @@ func (a *nativeApp) syncSignals() {
 	}
 	if a.settingsSig != nil {
 		a.settingsSig.Set(settings)
-	}
-	if a.statusSig != nil {
-		a.statusSig.Set(status)
 	}
 	if a.wsConnSig != nil {
 		a.wsConnSig.Set(wsConn)
@@ -905,6 +921,14 @@ func (a *nativeApp) syncSignals() {
 	a.recMu.Unlock()
 	if a.logStateSig != nil {
 		a.logStateSig.Set(logState)
+	}
+	// Show the queued status toasts, in order. Same-ID toasts
+	// update in place (see statusToast), so a result replaces
+	// its in-progress toast instead of stacking beside it.
+	if toastCtx != nil {
+		for _, t := range toasts {
+			toastCtx.AddToast(t)
+		}
 	}
 	// A focus request that lands while the pane's element
 	// already exists must reach the live element: AutoFocus
@@ -983,20 +1007,26 @@ func (a *nativeApp) pokeTerminalView() {
 	setSig(a.viewGenSig, peekSig(a.viewGenSig)+1)
 }
 
+// setStatus records the latest operational message and shows
+// it as a toast below the toolbar (see toast.go): the message
+// is queued under mu and shown by syncSignals on the UI
+// thread, so this stays safe from any goroutine. The call
+// sites and wording are unchanged — only the display moved.
 func (a *nativeApp) setStatus(format string, args ...any) {
+	msg := fmt.Sprintf(format, args...)
 	a.mu.Lock()
-	a.status = fmt.Sprintf(format, args...)
+	a.status = msg
+	a.toastQueue = append(a.toastQueue, statusToast(msg))
 	a.mu.Unlock()
 	a.invalidate()
 }
 
-// replaceStaleStatus swaps the status line from an in-progress line
-// for one port to its result line, but only when the line is still
-// exactly that in-progress text. The status line is sticky: it
-// shows the last message until another replaces it, so without
-// this a completed connect/disconnect would leave its
-// "正在连接/断开 …" line up forever. Anything newer — a later
-// operation, another port's message, an error reason, the
+// replaceStaleStatus swaps the last message from an in-progress
+// line for one port to its result line, but only when the last
+// message is still exactly that in-progress text — and updates
+// the in-progress toast in place, so the result never stacks
+// beside the "正在连接/断开 …" it replaces. Anything newer — a
+// later operation, another port's message, an error reason, the
 // disconnect auto-stop note — never matches, so it is never
 // clobbered.
 func (a *nativeApp) replaceStaleStatus(old, new string) {
@@ -1004,6 +1034,11 @@ func (a *nativeApp) replaceStaleStatus(old, new string) {
 	changed := false
 	if a.status == old {
 		a.status = new
+		id := old
+		if isStatusProgress(old) {
+			id = statusProgressToastID
+		}
+		a.toastQueue = append(a.toastQueue, statusToastWithID(id, new))
 		changed = true
 	}
 	a.mu.Unlock()
@@ -1248,9 +1283,9 @@ func (a *nativeApp) onError(msg string) {
 	// no port attached, so attribute it to the outstanding
 	// auto-connects, if any: mark each "error" (red dot by the
 	// existing rule) and clear its flag, so the next write
-	// retries. The reason itself stays in the status line above
-	// — no dialog, no toast. With no auto-connect outstanding
-	// (e.g. an explicit button connect failed), the status line
+	// retries. The reason itself stays in the toast above
+	// — no dialog. With no auto-connect outstanding
+	// (e.g. an explicit button connect failed), the toast
 	// alone carries the reason and nothing is re-marked. The
 	// attribution is heuristic — an unrelated error landing in
 	// the same window mis-marks at most a transient red dot,
@@ -1340,7 +1375,7 @@ type portLogState struct {
 // so a broadcast arriving twice (or after a manual stop) does
 // nothing. The local file is flushed and closed, so it never
 // resumes appending on reconnect — reconnect therefore never
-// resumes a recording. The status line names the port, so a
+// resumes a recording. The toast names the port, so a
 // multi-port user knows which recording ended. A flush failure
 // reports as an error (naming port, path, and the incomplete-file
 // risk) instead of the success sentence; the file stays on disk.
@@ -1518,7 +1553,7 @@ func (a *nativeApp) selectPort(portID string) {
 	a.mu.Unlock()
 	a.invalidate()
 	if a.win != nil {
-		a.win.SetTitle("sos-gui — " + portID)
+		a.win.SetTitle("GoSerialOverSocket — " + portID)
 	}
 }
 
@@ -1677,7 +1712,7 @@ func (a *nativeApp) closeRetainedPort(id string) {
 		// keyboard focus.
 		a.termFocusPending = true
 	} else if a.win != nil {
-		a.win.SetTitle("sos-gui")
+		a.win.SetTitle("GoSerialOverSocket")
 	}
 	a.invalidate()
 }
@@ -1824,8 +1859,8 @@ const pendingSendCap = 64 * 1024
 //     the buffer, never re-initiate.
 //   - the buffer flushes in order when onStatus reports the port
 //     connected (or a ports broadcast shows it connected).
-//   - a failed connect leaves no dialog and no toast: the
-//     server's error message already lands in the status line
+//   - a failed connect leaves no dialog and no extra toast: the
+//     server's error message already lands in a toast
 //     via onError, which also clears the outstanding flag and
 //     marks the port "error" (red dot by the existing rule).
 //     The buffered bytes are kept, so the next write retries
@@ -1848,7 +1883,7 @@ func (a *nativeApp) sendSerial(id, data string) error {
 		// The hardware is gone and the window is retained:
 		// nothing goes to the dead port, no buffer, no
 		// auto-connect — the caller reports the failure
-		// (deliverCommand puts it in the status line; a
+		// (deliverCommand puts it in a toast; a
 		// keystroke just drops).
 		a.mu.Unlock()
 		return fmt.Errorf("%s 已断开", id)
@@ -1879,7 +1914,7 @@ func (a *nativeApp) sendSerial(id, data string) error {
 	if err := a.requestConnect(id); err != nil {
 		// The request itself failed (e.g. the socket broke):
 		// clear the flag so the next write retries, and leave
-		// the real reason in the status line.
+		// the real reason in the toast.
 		a.mu.Lock()
 		delete(a.autoConnect, id)
 		a.mu.Unlock()
@@ -2433,7 +2468,7 @@ func (a *nativeApp) clearWebDAVPassword() {
 // values (URL, user, interval, max backups, password if typed).
 // The ack wait orders the probe after the push: without it the
 // probe could race the push and test the previous configuration.
-// Runs off the UI thread; results land on the status line.
+// Runs off the UI thread; results land in a toast.
 func (a *nativeApp) testWebDAV() {
 	a.mu.Lock()
 	client := a.client
@@ -2518,7 +2553,7 @@ func (a *nativeApp) backupWebDAVNow() {
 // backupHistoryResult is the backup_history_now round trip's landing
 // point (wired in main.go and in reconnect). On success the backup list refreshes
 // (the new file should appear in it); on failure the reason lands
-// on the status line — never silent.
+// in a toast — never silent.
 func (a *nativeApp) backupHistoryResult(ok bool, errMsg string) {
 	a.mu.Lock()
 	a.wdBackingUp = false
@@ -2550,7 +2585,7 @@ func (a *nativeApp) refreshWebDAVBackupList() {
 
 // fetchWebDAVBackups loads the cloud backup list off the UI thread
 // and stores it (or the failure) for the sync tab to render. The
-// reason for a failure goes to the status line; the list area
+// reason for a failure goes to a toast; the list area
 // itself only shows the generic failed state, never a silent blank.
 func (a *nativeApp) fetchWebDAVBackups() {
 	a.mu.Lock()
@@ -2789,10 +2824,57 @@ func (a *nativeApp) cancelSettings() {
 // injected, so it falls back to the vcs.revision stamped by `go
 // build` from a checkout — without the fallback every branch build
 // would read the default "v1.0.0" and be indistinguishable. A dirty
-// tree appends "-dirty".
+// tree appends "-dirty". It lives in the About section now (the
+// status line that used to carry it is gone).
 var guiVersion = displayVersion()
 
 func versionString() string { return guiVersion }
+
+// displayCommit is the full commit hash behind versionString:
+// the -ldflags-injected value, or the vcs.revision stamped by
+// `go build` from a checkout; "" when neither is available.
+// The About section links it to its commit page on GitHub.
+func displayCommit() string {
+	if commit := version.GitCommit; commit != "" && commit != "none" {
+		return commit
+	}
+	if bi, ok := debug.ReadBuildInfo(); ok {
+		if rev, _ := vcsCommit(bi.Settings); rev != "" {
+			return rev
+		}
+	}
+	return ""
+}
+
+// mygoVersionFallback is the MyGo version in go.mod, used when
+// the build info carries no dependency list (see
+// displayMyGoVersion). Update it with the upgrade.
+const mygoVersionFallback = "v1.0.0-beta.8"
+
+// guiMyGoVersion is the MyGo framework version the binary was
+// built with, computed once: the dependency list stamped by
+// `go build`, falling back to the go.mod version above.
+var guiMyGoVersion = displayMyGoVersion()
+
+func displayMyGoVersion() string {
+	if bi, ok := debug.ReadBuildInfo(); ok {
+		if v := mygoVersionFromDeps(bi.Deps); v != "" {
+			return v
+		}
+	}
+	return mygoVersionFallback
+}
+
+// mygoVersionFromDeps extracts the mygo module version from a
+// build's dependency list.
+func mygoVersionFromDeps(deps []*debug.Module) string {
+	for _, d := range deps {
+		if d.Path == "github.com/egoist/mygo" {
+			return d.Version
+		}
+	}
+	return ""
+}
 
 // displayVersion builds the short "<version>-<short commit>" string.
 func displayVersion() string {

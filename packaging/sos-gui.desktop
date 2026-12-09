@@ -9,7 +9,7 @@
 [Desktop Entry]
 Type=Application
 Version=1.0
-Name=sos gui
+Name=GoSerialOverSocket
 Comment=Serial over Socket 桌面客户端
 Exec=sos-gui
 Icon=sos-gui

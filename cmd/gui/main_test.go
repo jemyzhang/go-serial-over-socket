@@ -11,7 +11,7 @@ func TestWindowOptionsDevToolsDisabled(t *testing.T) {
 	if opts.Page.DevTools != mygo.DevToolsDisabled {
 		t.Errorf("windowOptions Page.DevTools = %v, want DevToolsDisabled", opts.Page.DevTools)
 	}
-	if opts.Title != "sos-gui" || opts.Width != 1200 || opts.Height != 750 {
+	if opts.Title != "GoSerialOverSocket" || opts.Width != 1200 || opts.Height != 750 {
 		t.Errorf("windowOptions lost the window geometry: title=%q %dx%d", opts.Title, opts.Width, opts.Height)
 	}
 	if opts.Content == nil {

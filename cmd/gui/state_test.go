@@ -623,11 +623,11 @@ func TestRexPalette(t *testing.T) {
 }
 
 func TestSettingsSections(t *testing.T) {
-	// Four numbered panel sections, ports first, numbers fixed
+	// Five numbered panel sections, ports first, numbers fixed
 	// per category (filtering never renumbers them). The old
 	// terminal section is merged into appearance.
-	if len(settingsSections) != 4 {
-		t.Fatalf("settingsSections has %d items, want 4", len(settingsSections))
+	if len(settingsSections) != 5 {
+		t.Fatalf("settingsSections has %d items, want 5", len(settingsSections))
 	}
 	want := []struct {
 		id, label, num string
@@ -637,6 +637,7 @@ func TestSettingsSections(t *testing.T) {
 		{settingsTabHistory, "历史", "02", iconHistory},
 		{settingsTabSync, "同步", "03", iconWebDAV},
 		{settingsTabAppearance, "外观", "04", iconAppearance},
+		{settingsTabAbout, "关于", "05", iconInfo},
 	}
 	for i, w := range want {
 		got := settingsSections[i]
@@ -681,8 +682,8 @@ func TestMatchSectionText(t *testing.T) {
 
 func TestVisiblePanelSections(t *testing.T) {
 	all := visiblePanelSections("", "")
-	if len(all) != 4 {
-		t.Fatalf("no filter = %d sections, want 4", len(all))
+	if len(all) != 5 {
+		t.Fatalf("no filter = %d sections, want 5", len(all))
 	}
 	only := visiblePanelSections("", settingsTabSync)
 	if len(only) != 1 || only[0].id != settingsTabSync {

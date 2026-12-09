@@ -102,7 +102,7 @@ func (a *nativeApp) setupTray() {
 	}
 	tray, err := mygo.NewTray(mygo.TrayOptions{
 		Icon:    icon,
-		ToolTip: "sos gui",
+		ToolTip: "GoSerialOverSocket",
 	})
 	if err != nil {
 		// Degraded mode (e.g. no tray host on this desktop):

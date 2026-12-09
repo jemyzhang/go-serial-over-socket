@@ -29,7 +29,6 @@ type snapshot struct {
 	settings  Settings
 	fontFams  []string
 	wsConn    bool
-	status    string
 	history   []HistoryEntry
 	wdPassSet bool
 	logState  map[string]portLogState
@@ -67,7 +66,6 @@ func (a *nativeApp) snapshot() snapshot {
 		fontFams:      a.fontFams,
 		wdPassSet:     a.wdPassSet,
 		wsConn:        a.wsConnected,
-		status:        a.status,
 		history:       append([]HistoryEntry(nil), a.history...),
 		breath:        a.breathTarget,
 		wdBackups:     append([]webdavBackupFile(nil), a.wdBackups...),
@@ -141,6 +139,11 @@ func (a *nativeApp) render() {
 	a.ensureSignalStructs()
 	c := ui.Current()
 	a.setCtx(c)
+	// Toasts show below the toolbar, centered (see toast.go): the status
+	// line is gone, so this is where operational messages go.
+	// ToastViewportBase is called in the view, before any toast
+	// shows; the framework re-pushes the layer each frame.
+	ui.ToastViewportBase(toastViewport, toastRow)
 	// The widget theme defaults to the OS appearance, but the app
 	// chrome follows settings.Dark — on a dark desktop with the
 	// app in light mode, default-styled widgets (plain Text,
@@ -481,9 +484,14 @@ func (a *nativeApp) portInfo(id string) (PortInfo, bool) {
 // and name color are style funcs on selectedSig, the lamp dot is
 // a color func on portListSig + logStateSig + breathSig, and the
 // record button sits in a ui.Dynamic on logStateSig.
+// toolbarHeight is the toolbar's fixed height (see toolbarView):
+// the toast viewport sits one gap below it, so the two stay in
+// sync instead of a magic offset.
+const toolbarHeight = 46
+
 func (a *nativeApp) toolbarView() {
 	ui.Column().Children(func() {
-		ui.Row().Style(s.Height(46), s.Padding(0, 18), s.Gap(10), s.Background(colorTermBg)).Children(func() {
+		ui.Row().Style(s.Height(toolbarHeight), s.Padding(0, 18), s.Gap(10), s.Background(colorTermBg)).Children(func() {
 			ui.Show(func() bool { return len(a.portListSig.Get()) > 0 }, func() {
 				strip := ui.Row().Style(s.Gap(4), s.Shrink(1), s.MinWidth(0)).Children(func() {
 					ui.For(a.portListSig, func(info PortInfo) string { return info.ID }, func(info PortInfo) {
@@ -843,13 +851,20 @@ func (a *nativeApp) settingsPanel() {
 }
 
 // settingsSection renders one numbered panel section: the fixed
-// number + label, the big title, the one-line description, then
-// the section's content renderer (ports/history/sync/appearance).
+// number + label, the big title, then the section's content
+// renderer (ports/history/sync/appearance/about). The one-line
+// description is not shown anymore (2026-12-09): desc still
+// carries the searchable terms for the panel search, it just
+// isn't displayed. When title == label (About) the eyebrow shows
+// only the number, so the word appears once, in the title.
 func (a *nativeApp) settingsSection(sec sectionDef) {
 	ui.Column().Style(s.Gap(6)).Children(func() {
-		ui.Text(sec.num+" · "+sec.label).Style(s.FontSize(12), s.TextColor(colorSection))
+		eyebrow := sec.num + " · " + sec.label
+		if sec.title == sec.label {
+			eyebrow = sec.num
+		}
+		ui.Text(eyebrow).Style(s.FontSize(12), s.TextColor(colorSection))
 		ui.Text(sec.title).Style(s.FontSize(20), s.FontWeight(s.Bold))
-		ui.Text(sec.desc).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
 		switch sec.id {
 		case settingsTabHistory:
 			a.historyTab()
@@ -857,14 +872,18 @@ func (a *nativeApp) settingsSection(sec sectionDef) {
 			a.syncTab()
 		case settingsTabAppearance:
 			a.appearanceTab()
+		case settingsTabAbout:
+			a.aboutTab()
 		default:
 			a.portsTab()
 		}
 	})
 }
 
-// terminalView renders the selected port's resident terminal,
-// the status line, and the command bar footer.
+// terminalView renders the selected port's resident terminal
+// and the command bar footer. Operational messages show as
+// toasts below the toolbar, centered (see toast.go) — there is no
+// status line anymore.
 func (a *nativeApp) terminalView() {
 	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(colorTermBg)).Children(func() {
 		// The pane area rebuilds when the split, the zoom, the
@@ -938,15 +957,6 @@ func (a *nativeApp) terminalView() {
 					ui.Text("未选择串口")
 				})
 			}
-		})
-		// Status line: the native equivalent of WebUI toasts, plain
-		// text. Operational messages avoid 已连接/未连接 phrasing —
-		// the toolbar dot carries connection state. The version
-		// sits at the right end, always visible, so a branch build
-		// is identifiable at a glance (see versionString).
-		ui.Row().Style(s.Padding(6, 12)).Children(func() {
-			ui.Text(func() string { return a.statusSig.Get() }).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted), s.Grow(1), s.SingleLine(true), s.Ellipsis("…"))
-			ui.Text(versionString()).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
 		})
 		// Command bar: status dot + port label + input + send, with the
 		// history dropdown above the input (WebUI historyDropdown).

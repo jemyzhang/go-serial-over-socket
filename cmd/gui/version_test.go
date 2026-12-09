@@ -7,8 +7,8 @@ import (
 	"github.com/jemyzhang/serial-over-socket-go/pkg/version"
 )
 
-// TestDisplayVersion checks the string shown at the status line's
-// right end: non-empty, and carrying a short commit whenever one is
+// TestDisplayVersion checks the string shown in the About
+// section: non-empty, and carrying a short commit whenever one is
 // available — injected via -ldflags (release builds) or stamped by
 // `go build` from a checkout (branch builds). `go test` binaries
 // carry no vcs info, so the fallback path is covered through
@@ -54,5 +54,27 @@ func TestVCSCommit(t *testing.T) {
 	}
 	if rev, dirty := vcsCommit(nil); rev != "" || dirty {
 		t.Fatalf("no settings: rev %q dirty %v", rev, dirty)
+	}
+}
+
+func TestMyGoVersionFromDeps(t *testing.T) {
+	got := mygoVersionFromDeps([]*debug.Module{
+		{Path: "example.com/other", Version: "v1.2.3"},
+		{Path: "github.com/egoist/mygo", Version: "v1.0.0-beta.8"},
+	})
+	if got != "v1.0.0-beta.8" {
+		t.Fatalf("mygo dep: got %q, want %q", got, "v1.0.0-beta.8")
+	}
+	if got := mygoVersionFromDeps(nil); got != "" {
+		t.Fatalf("no deps: got %q, want empty", got)
+	}
+}
+
+func TestDisplayMyGoVersion(t *testing.T) {
+	// The test binary's own build info carries the mygo
+	// dependency, so this reads the real version, not the
+	// fallback; either way it must be a non-empty version.
+	if got := displayMyGoVersion(); got == "" || got[0] != 'v' {
+		t.Fatalf("mygo version: got %q, want a v-prefixed version", got)
 	}
 }
