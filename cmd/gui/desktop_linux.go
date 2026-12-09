@@ -63,13 +63,17 @@ func desktopEntryStatus() (installed, current bool) {
 	if err != nil {
 		return false, false
 	}
-	exe, err := os.Executable()
+	exe, err := updateExecutablePath()
 	if err != nil {
 		return true, true // cannot tell; leave it alone
 	}
 	if resolved, err := filepath.EvalSymlinks(exe); err == nil {
 		exe = resolved
 	}
+	// A process launched from a .bak reports the .bak path; the
+	// entry must still mean the real binary, or the stale-entry
+	// refresh below would keep rewriting it to the backup.
+	exe = stripBakSuffix(exe)
 	want := "Exec=" + strconv.Quote(exe)
 	for _, line := range strings.Split(string(data), "\n") {
 		if strings.TrimSpace(line) == want {
@@ -82,13 +86,15 @@ func desktopEntryStatus() (installed, current bool) {
 // installDesktopEntry writes the entry and the icon for the running
 // binary into the user's XDG data dirs.
 func installDesktopEntry() error {
-	exe, err := os.Executable()
+	exe, err := updateExecutablePath()
 	if err != nil {
 		return err
 	}
 	if resolved, err := filepath.EvalSymlinks(exe); err == nil {
 		exe = resolved
 	}
+	// See desktopEntryStatus: never write the backup's path.
+	exe = stripBakSuffix(exe)
 	icon, err := fs.ReadFile(resources.StaticFS, "web/static/icons/icon-192x192.png")
 	if err != nil {
 		return fmt.Errorf("load icon: %w", err)

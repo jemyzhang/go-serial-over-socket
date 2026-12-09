@@ -191,3 +191,33 @@ func TestDesktopPromptStaleRefreshSilent(t *testing.T) {
 		t.Fatalf("status after silent refresh = (%v, %v), want (true, true)", installed, current)
 	}
 }
+
+// A process launched from a .bak (left behind by the old buggy
+// restart) must still write the entry for the real binary: the
+// .bak path is stripped, so the entry never points at the
+// backup — and the status check agrees the entry is current.
+func TestDesktopEntryBakExe(t *testing.T) {
+	home := scratchHome(t)
+	install := t.TempDir()
+
+	oldExe := updateExecutablePath
+	updateExecutablePath = func() (string, error) { return filepath.Join(install, "sos-gui.bak"), nil }
+	t.Cleanup(func() { updateExecutablePath = oldExe })
+
+	if err := installDesktopEntry(); err != nil {
+		t.Fatalf("installDesktopEntry: %v", err)
+	}
+	data, err := os.ReadFile(filepath.Join(home, ".local", "share", "applications", "sos-gui.desktop"))
+	if err != nil {
+		t.Fatalf("entry not written: %v", err)
+	}
+	if strings.Contains(string(data), "sos-gui.bak") {
+		t.Fatalf("entry must not point at the backup:\n%s", data)
+	}
+	if want := `Exec="` + filepath.Join(install, "sos-gui") + `"`; !strings.Contains(string(data), want) {
+		t.Fatalf("entry must point at the real binary, want %s:\n%s", want, data)
+	}
+	if installed, current := desktopEntryStatus(); !installed || !current {
+		t.Fatalf("status with .bak exe = (%v, %v), want (true, true)", installed, current)
+	}
+}

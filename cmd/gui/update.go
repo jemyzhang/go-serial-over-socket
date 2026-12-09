@@ -53,6 +53,19 @@ const (
 // in the install directory and in the release tarball.
 var updateBinaries = []string{"sos-gui", "sos-server", "sos-client"}
 
+// stripBakSuffix drops one trailing ".bak" from a binary path.
+//
+// The updater backs the running binary up to <name>.bak with
+// os.Rename, and on Linux /proc/self/exe follows the rename: any
+// os.Executable() call after the backup returns the .bak path.
+// Callers that need the real install path (restart, desktop
+// entry) must strip it, so a process launched from a .bak —
+// including one the buggy restart left behind — heals itself
+// back to the real binary instead of re-execing the old one.
+func stripBakSuffix(path string) string {
+	return strings.TrimSuffix(path, ".bak")
+}
+
 // Test seams (overridden in tests; never in production code).
 var (
 	updateAPIBase         = "https://api.github.com"
@@ -732,6 +745,12 @@ func (a *nativeApp) runUpdate(rel *latestRelease) {
 		a.setStatus("更新失败：无法确定安装位置：%v", err)
 		return
 	}
+	// Canonicalize once, before the install renames anything:
+	// a process launched from a .bak (left behind by the old
+	// restart) reports the .bak path here, and every later use
+	// — install dir, manual command, restart target — must
+	// mean the real binary.
+	exe = stripBakSuffix(exe)
 	installDir := filepath.Dir(exe)
 	if runtime.GOOS != "linux" || runtime.GOARCH != "amd64" {
 		a.setStatus("当前平台不支持自动更新")
@@ -827,12 +846,16 @@ func (a *nativeApp) runUpdate(rel *latestRelease) {
 	// shutdown touches view signals, so it runs on the UI
 	// thread — the background goroutine only waits for the
 	// note to show, then hands the restart over.
+	// The restart target is the exe path captured before the
+	// install, not a fresh os.Executable(): the backup renamed
+	// the running binary to .bak, and on Linux a fresh lookup
+	// after that returns the .bak path — the old binary.
 	a.queueToast(statusToastWithID(statusProgressToastID, "更新完成，正在重启…"))
 	time.Sleep(900 * time.Millisecond)
 	os.RemoveAll(staging)
 	a.runOnUI(func() {
 		a.shutdown()
-		if err := updateReexec(); err != nil {
+		if err := updateReexec(exe); err != nil {
 			a.setStatus("更新已安装，重启失败：%v，请手动重启应用", err)
 		}
 	})

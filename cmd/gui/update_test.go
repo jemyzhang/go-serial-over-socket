@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
@@ -582,8 +583,9 @@ func TestRunUpdateEndToEnd(t *testing.T) {
 	fakeBinary(t, install, "sos-server", "v1.0.5")
 	oldExe, oldReexec := updateExecutablePath, updateReexec
 	var reexecCalled atomic.Bool
+	var reexecPath atomic.Value // string: the path runUpdate hands to the restart
 	updateExecutablePath = func() (string, error) { return filepath.Join(install, "sos-gui"), nil }
-	updateReexec = func() error { reexecCalled.Store(true); return nil }
+	updateReexec = func(exe string) error { reexecCalled.Store(true); reexecPath.Store(exe); return nil }
 	t.Cleanup(func() { updateExecutablePath, updateReexec = oldExe, oldReexec })
 
 	app.checkUpdate(false)
@@ -597,6 +599,13 @@ func TestRunUpdateEndToEnd(t *testing.T) {
 	waitForCond(t, tt, "restart after a successful install", reexecCalled.Load)
 	if !reexecCalled.Load() {
 		t.Error("update must restart after a successful install")
+	}
+	// The restart must target the new binary at its real path:
+	// the install renamed the running binary to sos-gui.bak,
+	// and a fresh os.Executable() lookup after that returns
+	// the backup — the old version — instead.
+	if got, _ := reexecPath.Load().(string); got != filepath.Join(install, "sos-gui") {
+		t.Errorf("restart target = %q, want %q", got, filepath.Join(install, "sos-gui"))
 	}
 	out, err := os.ReadFile(filepath.Join(install, "sos-gui"))
 	if err != nil {
@@ -630,8 +639,9 @@ func TestRunUpdatePrivilegedBranch(t *testing.T) {
 	fakeBinary(t, install, "sos-server", "v1.0.5")
 	oldExe, oldReexec, oldWritable, oldPriv := updateExecutablePath, updateReexec, updateDirWritable, updateRunPrivileged
 	var privilegedCalled, reexecCalled atomic.Bool
+	var reexecPath atomic.Value // string: the path runUpdate hands to the restart
 	updateExecutablePath = func() (string, error) { return filepath.Join(install, "sos-gui"), nil }
-	updateReexec = func() error { reexecCalled.Store(true); return nil }
+	updateReexec = func(exe string) error { reexecCalled.Store(true); reexecPath.Store(exe); return nil }
 	updateDirWritable = func(dir string) bool { return false }
 	updateRunPrivileged = func(dir, tar, sum, ver string) error {
 		privilegedCalled.Store(true)
@@ -655,6 +665,13 @@ func TestRunUpdatePrivilegedBranch(t *testing.T) {
 	}
 	if !reexecCalled.Load() {
 		t.Error("privileged install must restart after success")
+	}
+	// Same restart-target contract as the direct path: the
+	// helper renamed the running binary to .bak, so the
+	// restart must use the pre-install path, not a fresh
+	// lookup (which would return the backup).
+	if got, _ := reexecPath.Load().(string); got != filepath.Join(install, "sos-gui") {
+		t.Errorf("restart target = %q, want %q", got, filepath.Join(install, "sos-gui"))
 	}
 	out, err := os.ReadFile(filepath.Join(install, "sos-gui"))
 	if err != nil {
@@ -699,5 +716,85 @@ func TestRunUpdatePkexecMissing(t *testing.T) {
 	}
 	if !strings.Contains(string(out), "v1.0.5") {
 		t.Errorf("failed update must keep the old binary: %q", out)
+	}
+}
+
+// TestStripBakSuffix pins the one-suffix rule: only a trailing
+// ".bak" is dropped, anything else (including ".bak" in the
+// middle) is left alone.
+func TestStripBakSuffix(t *testing.T) {
+	cases := []struct{ in, want string }{
+		{"/usr/bin/sos-gui", "/usr/bin/sos-gui"},
+		{"/usr/bin/sos-gui.bak", "/usr/bin/sos-gui"},
+		{"/usr/bin/sos-gui.bak.bak", "/usr/bin/sos-gui.bak"},
+		{"/usr/bin/sos-gui.backup", "/usr/bin/sos-gui.backup"},
+		{"/usr/bin/.bak", "/usr/bin/"},
+		{"", ""},
+	}
+	for _, c := range cases {
+		if got := stripBakSuffix(c.in); got != c.want {
+			t.Errorf("stripBakSuffix(%q) = %q, want %q", c.in, got, c.want)
+		}
+	}
+}
+
+// TestRenameThenExecRunsOldBinary pins the OS premise behind the
+// restart bug with a real process: a helper binary renames
+// itself to .bak (what installBinaries does to the running
+// binary), then re-execs the path a fresh os.Executable()
+// returns — and the second run is still the OLD binary.
+// The fix is that runUpdate never does this lookup: it passes
+// the pre-install path to the restart instead.
+func TestRenameThenExecRunsOldBinary(t *testing.T) {
+	if _, err := exec.LookPath("go"); err != nil {
+		t.Skip("go toolchain not on PATH")
+	}
+	dir := t.TempDir()
+	src := `package main
+
+import (
+	"fmt"
+	"os"
+	"strings"
+	"syscall"
+)
+
+func main() {
+	exe, _ := os.Executable()
+	fmt.Println("exe:", exe)
+	fmt.Println("version: old")
+	if strings.HasSuffix(exe, ".bak") {
+		return // second run: we are the backup now
+	}
+	if err := os.Rename(exe, exe+".bak"); err != nil {
+		fmt.Println("rename failed:", err)
+		os.Exit(1)
+	}
+	exe2, _ := os.Executable()
+	fmt.Println("after rename, exe:", exe2)
+	if err := syscall.Exec(exe2, os.Args, os.Environ()); err != nil {
+		fmt.Println("exec failed:", err)
+		os.Exit(1)
+	}
+}
+`
+	if err := os.WriteFile(filepath.Join(dir, "main.go"), []byte(src), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	bin := filepath.Join(dir, "sos-gui")
+	cmd := exec.Command("go", "build", "-o", bin, filepath.Join(dir, "main.go"))
+	cmd.Env = append(os.Environ(), "GOFLAGS=-mod=mod", "CGO_ENABLED=0")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("building helper: %v\n%s", err, out)
+	}
+	out, err := exec.Command(bin).CombinedOutput()
+	if err != nil {
+		t.Fatalf("helper run failed: %v\n%s", err, out)
+	}
+	if got := strings.Count(string(out), "version: old"); got != 2 {
+		t.Errorf("expected the old binary to run twice (before + after restart), got %d runs:\n%s", got, out)
+	}
+	if want := "after rename, exe: " + bin + ".bak"; !strings.Contains(string(out), want) {
+		t.Errorf("fresh os.Executable() after rename must return the .bak path:\n%s", out)
 	}
 }
