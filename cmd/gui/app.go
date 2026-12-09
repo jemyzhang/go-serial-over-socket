@@ -166,6 +166,15 @@ type nativeApp struct {
 	// setStatus appends from any goroutine, syncSignals drains
 	// it via Context.AddToast. Guarded by mu, like status.
 	toastQueue []ui.Toast
+	// updateDismissed is the release tag whose update prompt was
+	// dismissed this session (see promptUpdate): the startup
+	// check does not re-prompt for it; a manual check still
+	// shows it. updateChecking / updateBusy guard overlapping
+	// update work (a check while one runs, an update while one
+	// runs). Guarded by mu.
+	updateDismissed string
+	updateChecking  bool
+	updateBusy      bool
 
 	// Terminal view. termFocusPending / localFocusPending ask
 	// the next pane build to give the terminal the keyboard
@@ -988,6 +997,22 @@ func (a *nativeApp) invalidate() {
 	if ctx != nil {
 		ctx.Post(func() { a.syncSignals() })
 	}
+}
+
+// runOnUI runs fn on the UI thread (via the window context), so
+// it may touch view signals — background goroutines must never
+// do that directly (the reactive system is not thread-safe).
+// With no window yet (a test-built app that never mounted) it
+// runs inline: there is no UI thread to race with.
+func (a *nativeApp) runOnUI(fn func()) {
+	a.ctxMu.Lock()
+	ctx := a.ctx
+	a.ctxMu.Unlock()
+	if ctx != nil {
+		ctx.Post(fn)
+		return
+	}
+	fn()
 }
 
 // pokeTerminalView rebuilds the terminal pane once, so the

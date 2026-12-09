@@ -18,6 +18,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"os"
 	"time"
 
 	"github.com/egoist/mygo"
@@ -29,6 +30,10 @@ var (
 	remote      = flag.String("remote", "", "external sos-server URL, e.g. http://192.168.1.10:2025 (implies remote mode)")
 	localPort   = flag.Int("port", 0, "port of the embedded server in local mode (default 2025)")
 	showVersion = flag.Bool("v", false, "Show version")
+	// applyUpdate is the privileged update helper (see
+	// update.go): sos-gui --apply-update <dir> <tarball>
+	// <checksums> <version>, run as root via pkexec or sudo.
+	applyUpdate = flag.Bool("apply-update", false, "privileged update helper (internal)")
 )
 
 // waitReady polls base until it answers 200 or the timeout passes.
@@ -97,6 +102,17 @@ func (a *nativeApp) windowOptions() mygo.WindowOptions {
 func main() {
 	flag.Parse()
 
+	// The privileged update helper runs before anything else:
+	// no window, no server, just install and exit.
+	if *applyUpdate {
+		args := flag.Args()
+		if len(args) != 4 {
+			fmt.Fprintln(os.Stderr, "用法：sos-gui --apply-update <安装目录> <安装包> <校验文件> <版本>")
+			os.Exit(2)
+		}
+		os.Exit(runApplyUpdate(args[0], args[1], args[2], args[3]))
+	}
+
 	if *showVersion {
 		version.Print("GoSerialOverSocket")
 		return
@@ -163,6 +179,9 @@ func main() {
 		// The toolbar's connected dots flash on this ticker;
 		// it stops on shutdown.
 		app.startBreathing()
+		// One-click update: one delayed check per launch
+		// (release builds only; source builds never check).
+		go app.checkUpdateOnStartup()
 		// Tray last, like the previous client: the tray's appindicator/D-Bus
 		// work should not precede the window. With a tray,
 		// closing the window parks the app there (see

@@ -663,5 +663,11 @@ func (a *nativeApp) aboutTab() {
 			ui.Text("Built with MyGo " + guiMyGoVersion)
 			ui.Link("mygo.run", "https://mygo.run")
 		})
+		ui.Row().Style(s.Gap(8), s.Wrap(true)).Children(func() {
+			ui.Text("更新").Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
+			ui.Button("检查更新").Key("about-check-update").OnClick(func() {
+				go a.checkUpdateManual()
+			})
+		})
 	})
 }
