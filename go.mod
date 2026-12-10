@@ -1,12 +1,12 @@
 module github.com/jemyzhang/serial-over-socket-go
 
-go 1.27.3
+go 1.27.5
 
 require (
 	github.com/charmbracelet/bubbles v1.0.0
 	github.com/charmbracelet/bubbletea v1.3.10
 	github.com/charmbracelet/lipgloss v1.1.0
-	github.com/egoist/mygo v1.0.0-beta.8
+	github.com/egoist/mygo v1.0.0-beta.10
 	github.com/gorilla/websocket v1.5.0
 	github.com/jochenvg/go-udev v0.0.0-20240801134859-b65ed646224b
 	github.com/tarm/serial v0.0.0-20180830185346-98f6abe2eb07
